@@ -41,7 +41,8 @@
 - [ ] **P4 gateway 加固**：先在 SPEC 定义稳定事件 ID、作用域与重试窗口，再实现幂等和令牌桶限流；MemoryStorage 的误去重先按 §3.3 修复。验收：同信封重放不重复计数；去重标记、CH 写入和 PG 更新之间任一步失败后可安全重试；限流语义单测
 - [ ] **P5 看板对齐**：**UI 已定稿**（2026-10-13，apps/dashboard/design/ 登录+20 页高保真原型，NightOwl 品牌 + reui 暗色审美——实现照原型落，不再自行发挥）。按定稿 UI 逐页盘点的**服务端 API 缺口清单**：
   - ✅ 已闭环：登录（P3 /auth/\*）· 告警规则+触发记录 · 异常分析主视图（/api/errors 分组+NEW 徽标）· 错误详情（堆栈+面包屑+请求上下文）
-  - ✅ **P5b 五项 API 已交付**（2026-10-13，5ed48ef）：健康度评分（query/health.ts 确定性扣分）· 错误趋势 errorTrend · 页面维度 performanceByPage · 错误状态机（PUT status + 列表透出）· SourceMap 列表；前端已接线（概览英雄卡+趋势折线、错误状态 badge、标记已解决/忽略）。剩：前端页面维度 tabs 接线（API 已有）+ 概览/性能视图按原型深化 + 规划中页真实实现（M8/M9/M10）
+  - ✅ **P5b 五项 API 已交付**（2026-10-13，5ed48ef）：健康度评分（query/health.ts 确定性扣分）· 错误趋势 errorTrend · 页面维度 performanceByPage · 错误状态机（PUT status + 列表透出）· SourceMap 列表；前端已接线（概览英雄卡+趋势折线、错误状态 badge、标记已解决/忽略）
+  - ✅ **P5c 前端深化已交付**（2026-10-14）：① 性能页重建——页面维度 tabs（点击切范围）+ LCP/CLS/INP/FCP P75 卡（官方阈值三级评价）+ 页面性能排行表（点行联动 tabs），全站口径走 /api/performance 分位；② 概览按原型补密度——page-header + 5 域卡（错误 TOP/LCP 评价/AJAX 异常/资源失败/影响会话带副文案）+ 最近错误表（状态徽标+点行下钻）替代 Top 错误柱图；③ SourceMap 管理页——工件列表（release/url/大小/时间/生效中）+ 真实 curl 上传命令（新增 GET /api/sourcemaps 路由 + /auth/me 透出 projectName + 顶栏项目名真实化 + badge 四色补全）；④ **面包屑人话化**（用户验收反馈驱动）：按类型提取关键字段渲染操作故事（点击「支付」（a.link）→ POST /api/orders/o4/pay → 500（1ms）→ 未捕获 Promise 拒绝），连续重复 console 噪声折叠 ×N，原始 JSON 折叠保留，AJAX 类错误的空堆栈段不再渲染。剩余：LCP 趋势/NT 分解/TTFB/LongTask 卡（等 M8 前小切片 SDK 结构化拆行）、API 成功率/PV·UV 域卡（等 M8 端点）、规划中页真实实现（M8/M9/M10）
   - ⚠️ P5 本体缺口（原 5 页的深化）：**健康度评分算法**（概览英雄卡核心，无后端）；**错误状态机 API**（PG issues 表有模型，缺 open/resolved/ignored 查询与流转端点）；**错误趋势序列**（按小时曲线端点）；**页面维度查询**（perf_events 有 page 列无查询——性能页 tabs/排行靠它）；**影响用户占比**（需总 UV 基数）；**Source Map 工件列表**查询
   - ❌ M8 页面（UI 已定稿，等 API）：API 监控（调用量/成功率/分位/接口排行/失败样本+traceId）· 页面访问（PV/UV/来源/设备/页面TOP/utm 归因视图）· 静态资源（慢TOP/失败列表）
   - ❌ M9 页面（UI 已定稿，等聚合查询）：事件分析（查询构建器：按事件/属性/页面聚合+趋势+TOP-N）· 事件详情（单事件属性分布+原始样本）· 漏斗（windowFunnel）· 留存（retention 矩阵+趋势）· 曝光

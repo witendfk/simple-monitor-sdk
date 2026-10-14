@@ -33,9 +33,9 @@ export const authApi = {
     if (!res.ok) throw new Error('账号或密码错误')
   },
   logout: (): Promise<void> => fetch('/auth/logout', { method: 'POST' }).then(() => undefined),
-  me: async (): Promise<{ account: string; apikey: string }> => {
+  me: async (): Promise<{ account: string; apikey: string; projectName: string | null }> => {
     const res = await fetch(`${BASE.replace('/api', '')}/auth/me`).then(handleAuth)
-    return (await res.json()) as { account: string; apikey: string }
+    return (await res.json()) as { account: string; apikey: string; projectName: string | null }
   },
 }
 
@@ -217,4 +217,16 @@ export const api = {
     getJson<PerfQuantiles>(
       `/performance?metric=${encodeURIComponent(metric)}&sinceMinutes=${sinceMinutes}`
     ),
+  sourcemaps: (release?: string) =>
+    getJson<SourcemapArtifactInfo[]>(
+      `/sourcemaps${release ? `?release=${encodeURIComponent(release)}` : ''}`
+    ),
+}
+
+/** SourceMap 工件（列表形态：不含 map 本体） */
+export interface SourcemapArtifactInfo {
+  release: string
+  url: string
+  sizeBytes: number
+  uploadedAt: number
 }

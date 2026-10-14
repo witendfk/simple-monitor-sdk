@@ -18,6 +18,8 @@ import type { Request } from 'express'
 import { z } from 'zod'
 import { CONFIG_TOKEN, type ServerConfig } from '../config'
 import { USER_STORE_TOKEN, type IUserStore } from './user.store'
+import { PROJECTS_TOKEN } from '../report/report.controller'
+import type { IProjectStore } from '../projects/projects.service'
 import {
   clearSessionCookieHeader,
   readCookie,
@@ -43,7 +45,8 @@ export class AuthController {
 
   constructor(
     @Inject(USER_STORE_TOKEN) private readonly users: IUserStore,
-    @Inject(CONFIG_TOKEN) private readonly config: ServerConfig
+    @Inject(CONFIG_TOKEN) private readonly config: ServerConfig,
+    @Inject(PROJECTS_TOKEN) private readonly projects: IProjectStore
   ) {}
 
   @Post('login')
@@ -86,9 +89,17 @@ export class AuthController {
 
   @Get('me')
   @UseGuards(ManagementGuard)
-  me(@Req() req: Request): { account: string; apikey: string } {
+  async me(
+    @Req()
+    req: Request
+  ): Promise<{ account: string; apikey: string; projectName: string | null }> {
     const authed = req as Request & { apikey: string; authAccount: string }
-    return { account: authed.authAccount, apikey: authed.apikey }
+    const project = await this.projects.get(authed.apikey)
+    return {
+      account: authed.authAccount,
+      apikey: authed.apikey,
+      projectName: project?.name ?? null,
+    }
   }
 
   /** 会话令牌自检（无 guard：仅校验签名与过期，供前端区分「未登录」与「登录过期」） */

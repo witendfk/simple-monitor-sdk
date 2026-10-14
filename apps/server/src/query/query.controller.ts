@@ -176,6 +176,18 @@ export class QueryController {
     return { ok: true, stored: await this.sourcemaps.count() }
   }
 
+  /** GET /api/sourcemaps?release=v1.2.3 —— 工件列表（P5c 管理页；不含 map 本体） */
+  @Get('sourcemaps')
+  async listSourcemaps(@Req() req: AuthedRequest, @Query('release') release?: string) {
+    const artifacts = await this.sourcemaps.listArtifacts(req.apikey, release || undefined)
+    return artifacts.map((a) => ({
+      release: a.release,
+      url: a.url,
+      sizeBytes: Buffer.byteLength(a.mapJson, 'utf8'),
+      uploadedAt: a.uploadedAt,
+    }))
+  }
+
   /** GET /api/behaviors?limit=20 —— 最近行为事件（M7 冒烟；M9 事件浏览器雏形） */
   @Get('behaviors')
   behaviors(@Req() req: AuthedRequest, @Query('limit') limit?: string) {

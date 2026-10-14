@@ -12,8 +12,9 @@ import { ErrorsView } from './views/ErrorsView'
 import { ErrorDetailView } from './views/ErrorDetailView'
 import { PerformanceView } from './views/PerformanceView'
 import { AlertsView } from './views/AlertsView'
+import { SourceMapsView } from './views/SourceMapsView'
 
-type Tab = 'overview' | 'errors' | 'performance' | 'alerts'
+type Tab = 'overview' | 'errors' | 'performance' | 'alerts' | 'sourcemaps'
 
 const stroke = {
   fill: 'none',
@@ -117,7 +118,6 @@ const PLANNED: Array<[string, string, string, string]> = [
   ['funnel', '转化漏斗', 'M9', 'funnel'],
   ['retention', '用户留存', 'M9', 'repeat'],
   ['exposure', '曝光分析', 'M9', 'crosshair'],
-  ['sourcemaps', 'Source Map', '规划中', 'upload'],
   ['appkeys', '应用与密钥', '规划中', 'key'],
   ['channels', '通知渠道', '候选池', 'radio'],
   ['members', '成员与权限', '剪裁线', 'shield'],
@@ -130,7 +130,7 @@ export default function App() {
   const [fingerprint, setFingerprint] = useState<string | null>(null)
   // 登录态：mount 时 /auth/me 校验会话；任意 401（含会话过期）回落登录视图
   const [authState, setAuthState] = useState<'checking' | 'anon' | 'authed'>('checking')
-  const [me, setMe] = useState<{ account: string } | null>(null)
+  const [me, setMe] = useState<{ account: string; projectName: string | null } | null>(null)
 
   useEffect(() => {
     authApi
@@ -221,6 +221,7 @@ export default function App() {
         <div className="nav-group">
           <div className="nav-group-title">系统</div>
           {navBtn('alerts', '告警规则', 'bell')}
+          {navBtn('sourcemaps', 'Source Map', 'upload')}
         </div>
         <div className="nav-group">
           <div className="nav-group-title">规划中</div>
@@ -245,7 +246,7 @@ export default function App() {
         <div className="topbar">
           <span className="chip">
             <span className="green-dot" />
-            <b>demo-store</b>
+            <b>{me?.projectName ?? '项目'}</b>
           </span>
           <span className="chip">
             环境 <b>production</b>
@@ -266,7 +267,7 @@ export default function App() {
         </div>
 
         <main className="content">
-          {tab === 'overview' && <OverviewView refreshKey={refreshKey} />}
+          {tab === 'overview' && <OverviewView refreshKey={refreshKey} onOpen={openDetail} />}
           {tab === 'errors' &&
             (fingerprint ? (
               <ErrorDetailView fingerprint={fingerprint} onBack={() => setFingerprint(null)} />
@@ -275,6 +276,7 @@ export default function App() {
             ))}
           {tab === 'performance' && <PerformanceView refreshKey={refreshKey} />}
           {tab === 'alerts' && <AlertsView refreshKey={refreshKey} />}
+          {tab === 'sourcemaps' && <SourceMapsView refreshKey={refreshKey} />}
         </main>
       </div>
     </div>
