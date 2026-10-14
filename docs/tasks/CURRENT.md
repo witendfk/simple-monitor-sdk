@@ -1,6 +1,6 @@
 # 当前任务与进度（tasks/CURRENT）
 
-> 最后更新: 2026-10-13（**M7.5 P2 完成**：CH 按 kind 分表四表+四物化视图，Memory/CH 等价性测试锁定明细完整性，k6 实测吞吐与延迟口径落档；顺带修复 server 构建三连（start 路径/ESM-CJS/types 自覆盖）。前情：M7.5 P1 完成 + P1 前置环境立起 + §3.3 修复清单收口）
+> 最后更新: 2026-10-14（**P3 收尾验收盘通过**：真实浏览器全链路冒烟——demo 产数→登录→概览→标记已解决→PG 持久化→退出，抓到并修复 vite 代理缺 `/auth`；前情：P5a/P5b 看板暗色壳与五项 API 交付、M7.5 P2 CH 分表完成）
 >
 > 状态说明：`[ ]` 待开始 ｜ `[~]` 进行中 ｜ `[x]` 已完成（含验收记录）｜ `[-]` 搁置/取消。**完成任何条目：勾销 + 回填实际结果；新问题一律先写验收条件再动手**（SOP 见 [ARCHITECTURE §7.3](../ARCHITECTURE.md)）。
 
@@ -8,7 +8,7 @@
 
 | 维度         | 状态                                                                                                     |
 | ------------ | -------------------------------------------------------------------------------------------------------- |
-| 里程碑       | M0-M7 基础能力已落地；§3.3 收口（6/7）；M7.5 P1 前置/P1/P2 已完成；**看板 UI 定稿**（NightOwl 暗色 21 页原型 = P5/M8/M9 的 UI 基准）；进行中 M7.5 P3 权限分离（server 侧已绿待收尾）→ P4 gateway → P5 按缺口清单实施；手动 API/错误过滤/consent 定档「M8 前小切片」 |
+| 里程碑       | M0-M7 基础能力已落地；§3.3 收口（6/7）；M7.5 P1/P2/P3 已完成（P3 含 2026-10-14 真实浏览器验收盘）；**看板 UI 定稿**（NightOwl 暗色 21 页原型 = P5/M8/M9 的 UI 基准）；进行中 P5c 前端深化 → P4 gateway → M8/M9 页面；手动 API/错误过滤/consent 定档「M8 前小切片」 |
 | 测试         | 最近记录为 268 tests；CI 当前执行 typecheck×3 / lint / build / test / conformance，尚无 size 步骤        |
 | 需求基线     | [PRD](../PRD.md) v1.0.0；Web 核心产品为当前交付线，AI 与小程序不阻塞首发                                 |
 | 开放 P0      | **无**——权限分离（§3.2）已随 M7.5 P3 闭合（2026-10-13）；此前隐私旁路亦已闭合                        |
@@ -37,7 +37,7 @@
 - [x] **P1 前置：联调环境立起**（2026-10-12）：本机立起 colima（brew 安装，走系统代理 127.0.0.1:7897）；docker-compose 新增 postgres 服务与 CLICKHOUSE_PASSWORD 凭证（官方镜像 24.x 起不允许 default 空密码匿名），三容器 healthy。冒烟过程发现并修复三个真实缺陷：① init.sql `quantileTDigest(0.5,0.75,0.95)` 多 level 非法——24.8 实测 NUMBER_OF_ARGUMENTS_DOESNT_MATCH，建表失败容器退出，改 `quantilesTDigest` 家族；② CH DateTime 边界格式（写入留毫秒 / 查询传完整 ISO）→ `toClickHouseDateTime` 统一 UTC 短格式，P2 挂账「时区格式不一致」实锤销案；③ utils/types 包 exports 缺 require 条件——server 以 CJS 解析报 ERR_PACKAGE_PATH_NOT_EXPORTED，vitest 走 ESM 不暴露，补双格式导出。验收通过：POST /report/batch → 204 → Redis 消费 → CH 四 kind 落库 → /api/overview 出数带服务端指纹（Node 20 + tsx；infra 开关现状为 REDIS_URL/CLICKHOUSE_URL 在位即启用，NODE_STORAGE 一键切换仍属 M7.5 目标）。270 测试全绿
 - [x] **P1 Postgres 元数据**（2026-10-12）：全量 DDL 8 表落地（docker/postgres/init.sql：users / projects 双密钥 / project_members / issues 状态机 UNIQUE(project_id,fingerprint) / alert_rules+history / releases / sourcemap_artifacts），compose 挂载 init.sql 全新安装验证；PG_URL 在位时四域切 PG 实现（IProjectStore / IAlertRuleStore / ISourcemapArtifactStore / IIssueStore 接口化，内存实现保留为零依赖形态），PROJECTS_JSON 幂等种子入库。**失败恢复设计**：ingest 时序 = PG upsertIssues（幂等，LEAST/GREATEST 无计数增量，失败抛出重试且 CH 未写无重复）→ CH saveBatch（重复计数为 P4 已知边界）→ count 对账覆写（CH 事实源，best-effort）。验收通过：docker-compose 起库后全链路回归绿（270+5 测试）；重放同信封 → PG 单行无错乱、count 与 CH 事实一致；冒烟实证 infra 全开（PG+Redis+CH）端到端含告警规则 PG 持久化。修复过程额外收获：AlertEngine 重入门闩在 async store 下静默吞调用（启动首评竞态）→ 改评估串行链排队。遗留：users/members 无运行时消费方（P3 启用）、releases 写入随 M8、NODE_STORAGE 一键切换仍属目标
 - [x] **P2 CH 按 kind 分表**（2026-10-13）：DDL v2 四表（error_events 含 resource_kind 与 message 全量+message_head 冗余 / perf_events 行存 / behavior_events 含事件名·props·PV 来源 UTM·停留时长 / api_events 含 method·url·status·duration·trace_id）+ 四组物化视图（错误组 / perf_stats 含 release 维度 / pv_stats PV+trackerId UV / api_stats 计数+分位 state），替代 M4 单宽表；ClickHouseStorage 全量重写（saveBatch 按域分流写入、全部查询改读分表）。**明细完整性验收（equivalence 测试锁定）**：Memory 与 CH 经 behaviorDetailFields 同一规范映射，PV 来源/track 属性/停留时长/聚合计数/指纹对账全字段一致（CH 门控 5 测试）。**k6 实测**（生产构建）：100% 204 零丢失；2k 信封/s（=4k events/s）p95 4.8ms 达标，3k/s 起单进程事件循环饱和 p95 跳 145ms、5k/s p95 190ms——吞吐近达标、延迟待优化（限流+入队 pipeline 化 / consumer 独立进程，进 4.3）。附带修复三连：① server start 脚本路径错位（dist/src→rootDir=./src）；② server build 产物 ESM/CJS 与运行时不匹配（module=commonjs，应用单格式与发布包双格式策略区分）；③ types 包 build 脚本 `tsup && tsc` 的 tsc 无 emitDeclarationOnly，每次构建把 ESM 盖回 CJS 槽位（tsup clean+emitDeclarationOnly 修复，三包双格式产物核验归位）
-- [ ] **P3 权限分离**（= 下文 3.2，P0 消零）
+- [x] **P3 权限分离**（= 下文 3.2，P0 消零；含 2026-10-14 真实浏览器收尾验收盘，见 §3.2）
 - [ ] **P4 gateway 加固**：先在 SPEC 定义稳定事件 ID、作用域与重试窗口，再实现幂等和令牌桶限流；MemoryStorage 的误去重先按 §3.3 修复。验收：同信封重放不重复计数；去重标记、CH 写入和 PG 更新之间任一步失败后可安全重试；限流语义单测
 - [ ] **P5 看板对齐**：**UI 已定稿**（2026-10-13，apps/dashboard/design/ 登录+20 页高保真原型，NightOwl 品牌 + reui 暗色审美——实现照原型落，不再自行发挥）。按定稿 UI 逐页盘点的**服务端 API 缺口清单**：
   - ✅ 已闭环：登录（P3 /auth/\*）· 告警规则+触发记录 · 异常分析主视图（/api/errors 分组+NEW 徽标）· 错误详情（堆栈+面包屑+请求上下文）
@@ -57,6 +57,8 @@
 **dashboard**：登录态门控（App 壳 /auth/me 校验 + 401 全局事件回落登录视图）+ LoginView v2（视觉稿定稿的暗色分屏）+ 退出；管理密钥零注入构建产物（凭据只经用户输入换会话）。
 
 **验收通过**：公开 key 打 /api/overview·告警·SourceMap 全部 401（e2e 用例锁定）；会话与项目密钥双通道全功能回归；管理凭证（admin/demo-password）e2e 覆盖。边界声明：单管理员全局视图（多成员 RBAC 剪裁线）、生产须覆盖默认凭证 + HTTPS。范围调整：用户表 email→account（看板定稿为账号密码登录）；AI apiKey 由 env-only 改表单只写不读（ADR-9 演进，待 M10 落地时同步 DESIGN）。
+
+**收尾验收盘（2026-10-14，真实浏览器全链路冒烟）**：infra 全开（colima 三容器 + PG 元数据）+ demo 应用产数（下单/支付 500 注入/脏数据渲染 TypeError）→ CH 落库（error 53/behavior 32/api 6）→ 看板登录（错误口令负向提示+锁定警告 ✓）→ 概览出数（健康度 89 需关注，扣分项与注入故障一一对应）→ 异常分析列表三组 → 详情（堆栈直指 demo main.ts 源码行 + 面包屑）→ 标记已解决 → PG issues.status=resolved + 列表「已解决」徽标 + 刷新后保持 → 退出回落登录页。冒烟抓到并修复 1 个真实缺陷：**vite 代理缺 `/auth` 前缀**（浏览器侧登录必 404，e2e 直连 server 不经过 vite 所以未暴露）——`/auth` 已补进 dashboard vite proxy。另暴露 2 项环境/设计 wart 进挂账（§4.2）：多项目 membership 取最旧项目、server dev 脚本 tsx 装饰器编译失败。
 
 ### 3.3 [ ] PRD 对码评审修复清单（2026-10-10）
 
@@ -84,7 +86,7 @@
 
 - **死代码/配置契约**：silentHashchange 零消费；silentWxOnUnhandledRejection/silentMiniRoute 声明无绑定；信封 referrer/viewport 未接线；beaconPost/xhrPost 生产零调用；core/logger.ts 整文件与 utils 15+ 死导出；shared constants 键名与 session.ts 字面量两套并存；ERROR_TYPE_RE 两份正则不同双零引用
 - **健壮性边界**：validateOption NaN 穿透（sampleRate/限流阈值）；extractErrorStack gecko 空栈分支；XHR readystatechange 监听堆积；INP Map 滞留 DOM 引用；bfcache pageshow 未 once；CCP completeQueue 无界 / isIncludeArr 不计重数 / lazy 图片永不产出；用户正则 g 标志 lastIndex 污染；Vue 非 Error 脏上报；SVG 资源误报 JS 错误（待确认）；React 无 silent 开关；collectDeviceInfo 单层 try；domReplace 节流异常隔离；自定义打点信封通道静默丢失；logger 默认 enabled=false 使 error 级全静默；面包屑 push 每次 sort O(n log n)
-- **服务端**：二次截断只做一半（stack 32KB/面包屑 512B/httpBody）；RedisRateLimiter INCR/EXPIRE 非原子；error_spike 基线含观测窗口；MemoryQueue 缓冲无界；affectedSessions 乱序虚增；PROJECTS_JSON 解析失败静默回落 demo（~~CH 写入/查询时区格式不一致~~ 已随 2026-10-12 infra 冒烟实锤修复：toClickHouseDateTime）
+- **服务端**：二次截断只做一半（stack 32KB/面包屑 512B/httpBody）；RedisRateLimiter INCR/EXPIRE 非原子；error_spike 基线含观测窗口；MemoryQueue 缓冲无界；affectedSessions 乱序虚增；PROJECTS_JSON 解析失败静默回落 demo（~~CH 写入/查询时区格式不一致~~ 已随 2026-10-12 infra 冒烟实锤修复：toClickHouseDateTime）；**单管理员多项目 membership 歧义**（2026-10-14 冒烟发现：历次冒烟不同 PROJECTS_JSON 累计绑定多项目，getManagedProjectApiKey ORDER BY p.id LIMIT 1 恒取最旧项目 → 查询打到空项目，概览恒 0；临时清理残留项目行解锁，修复方向 = 种子幂等覆盖绑定 + 取「当前项目」显式化）；**server dev 脚本 tsx 启动失败**（2026-10-14：tsx 4.23 + esbuild 0.28 报 parameter decorators 未启用，tsconfig 实验装饰器在位；冒烟改走 build+node 生产形态，dev 形态待查 tsx tsconfig 发现逻辑）
 - **看板/示例**：「10s 自动刷新」对 errors tab 不成立；AlertsView 表单弱校验；看板无 ErrorBoundary；看板零测试覆盖
 
 ### 4.3 遗留验证与工程项
