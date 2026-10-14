@@ -37,6 +37,21 @@ export interface InitOptions
   resourceThreshold?: number
   /** 慢资源 Top-N（默认 10），透传给 web-performance RT */
   resourceTopN?: number
+  /** 标准错误过滤：message 命中任一条（字符串子串或正则）即丢弃自动采集的错误（S1；手动 capture 不受控） */
+  ignoreErrors?: (string | RegExp)[]
+  /** 标准错误过滤：设置后，堆栈帧 URL 均不命中的错误丢弃（S1） */
+  allowUrls?: (string | RegExp)[]
+  /** 标准错误过滤：任一堆栈帧 URL 命中即丢弃（优先级高于 allowUrls，S1） */
+  denyUrls?: (string | RegExp)[]
+  /** consent 门控：开启后未 setConsent(true) 前只发送错误域，行为/性能/API 域静默不采（S1） */
+  requireConsent?: boolean
+}
+
+/** 业务用户身份（setUser；随信封 context.user 上报，S1） */
+export interface MonitorUser {
+  id?: string
+  username?: string
+  email?: string
 }
 
 export interface HooksTypes {

@@ -32,6 +32,8 @@ export interface NormalizedEvent {
   page: string
   viewId?: string
   device: Record<string, string>
+  /** 业务用户身份（setUser → 信封 context.user.id，S1；仅 error 域落列） */
+  userId?: string
   /** error 专属 */
   error?: {
     message: string
@@ -147,6 +149,7 @@ export function normalizeEnvelope(envelope: TransportEnvelope): NormalizeResult 
       events.push({
         ...base,
         viewId: event.error.viewId ?? base.viewId,
+        userId: envelope.context.user?.id,
         kind: 'error',
         type: event.error.type,
         ts: new Date(event.error.time ?? envelope.sentAt),

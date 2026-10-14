@@ -25,6 +25,8 @@ export interface BehaviorTrackerDeps {
   readonly getTrackSampleRate: () => number
   /** 成功请求采样率取值器（options.apiSampleRate） */
   readonly getApiSampleRate: () => number
+  /** consent 是否已授予（未提供视为恒授予；S1） */
+  readonly isConsentGranted?: () => boolean
 }
 
 function roll(rate: number): boolean {
@@ -84,6 +86,8 @@ export class BehaviorTracker {
   /** 入队一条 behavior 事件（按域采样 + 防风暴 + LIMITS 对齐） */
   sendBehavior(behavior: BehaviorPayload): void {
     if (this.destroyed) return
+    // consent 门控（S1）：未授予前行为域不发送
+    if (this.deps.isConsentGranted && !this.deps.isConsentGranted()) return
     if (!roll(this.deps.getTrackSampleRate())) return
     // 声明式入口（data-track-props）与代码埋点在此统一对齐 LIMITS（§3.3 P2）：
     // name ≤128 / props 键数 ≤32 / 序列化 ≤2KB——超限丢 props 而非整包拒绝
@@ -97,6 +101,8 @@ export class BehaviorTracker {
   /** 入队一条成功请求明细（独立采样，默认 0.1） */
   sendApi(api: ApiPayload): void {
     if (this.destroyed) return
+    // consent 门控（S1）：未授予前成功 API 明细不发送
+    if (this.deps.isConsentGranted && !this.deps.isConsentGranted()) return
     if (!roll(this.deps.getApiSampleRate())) return
     this.enqueue({ kind: 'api', api })
   }

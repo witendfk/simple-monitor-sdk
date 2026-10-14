@@ -15,6 +15,7 @@ import { behaviorDetailFields, type PagePerf, type TrendBucket } from './event-s
 
 /** 错误行（error_events 表，列名 snake_case） */
 interface ErrorRow extends HeadRow {
+  user_id: string
   type: string
   resource_kind: string
   errorName: string
@@ -160,6 +161,7 @@ export class ClickHouseStorage implements IEventStorage, OnApplicationShutdown {
       if (e.kind === 'error' && e.error) {
         errors.push({
           ...commonHead(e, ts),
+          user_id: e.userId ?? '',
           type: e.type,
           resource_kind: e.error.resourceKind ?? '',
           errorName: e.error.name ?? '',
@@ -303,7 +305,7 @@ export class ClickHouseStorage implements IEventStorage, OnApplicationShutdown {
   async errorDetail(apikey: string, fingerprint: string): Promise<NormalizedEvent | null> {
     // apikey/release 必须查回透传：符号化按 (apikey, release) 匹配工件
     const rs = await this.client.query({
-      query: `SELECT apikey, release, sessionId, page, viewId, stack_frames, breadcrumbs,
+      query: `SELECT apikey, release, sessionId, page, viewId, user_id, stack_frames, breadcrumbs,
                      message AS errorMessage, errorName, errorLevel, componentName, http, type
               FROM error_events
               WHERE apikey = {apikey:String} AND fingerprint = {fp:String}
@@ -317,6 +319,7 @@ export class ClickHouseStorage implements IEventStorage, OnApplicationShutdown {
       sessionId: string
       page: string
       viewId: string
+      user_id: string
       stack_frames: string
       breadcrumbs: string
       errorMessage: string
@@ -341,6 +344,7 @@ export class ClickHouseStorage implements IEventStorage, OnApplicationShutdown {
       page: row.page,
       viewId: row.viewId || undefined,
       device: {},
+      userId: row.user_id || undefined,
       error: {
         message: row.errorMessage,
         name: row.errorName || undefined,

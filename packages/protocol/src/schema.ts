@@ -234,6 +234,16 @@ export const TransportEnvelopeSchema = z.object({
     viewId: z.string().optional(),
     /** 设备快照（browser/os/deviceType/netType/screen 等，值统一字符串化） */
     device: z.record(z.string(), z.string()).optional(),
+    /** 业务用户身份（setUser，S1 加性扩展：只加可选字段版本不变） */
+    user: z
+      .object({
+        id: z.string().optional(),
+        username: z.string().optional(),
+        email: z.string().optional(),
+      })
+      .optional(),
+    /** 自由标签（setTag，S1 加性扩展） */
+    tags: z.record(z.string(), z.string()).optional(),
   }),
   events: z.array(EventSchema).min(1).max(LIMITS.maxEventsPerEnvelope),
 })

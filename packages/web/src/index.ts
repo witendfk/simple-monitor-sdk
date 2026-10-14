@@ -17,8 +17,16 @@ import { getDefaultMonitorClient } from '@simple-monitor/core'
 import { init as initBrowser } from '@simple-monitor/browser'
 import { WebVitals } from '@simple-monitor/web-performance'
 
-// 转出手动 API 与类型
-export { log } from '@simple-monitor/browser'
+// 转出手动 API 与类型（S1：手动捕获/上下文/consent 与 log 同级暴露）
+export {
+  log,
+  captureException,
+  captureMessage,
+  setUser,
+  setTag,
+  setConsent,
+} from '@simple-monitor/browser'
+export type { MonitorUser } from '@simple-monitor/types'
 export type { InitOptions } from '@simple-monitor/types'
 
 // 框架适配已拆子路径（主入口零框架依赖，按需引入）：

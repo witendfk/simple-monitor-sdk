@@ -33,6 +33,10 @@ export interface EnvelopeContext {
   /** 当前路由视图快照（信封级；错误事件另带采集时刻 viewId） */
   viewId?: string
   deviceInfo?: DeviceInfo
+  /** 业务用户身份（setUser，S1） */
+  user?: { id?: string; username?: string; email?: string }
+  /** 自由标签（setTag，S1） */
+  tags?: Record<string, string>
 }
 
 /** ReportDataType.stack 的帧形状（url/func/line/column，多余字段由 schema 剥离） */
@@ -233,6 +237,8 @@ export function buildEnvelope(ctx: EnvelopeContext, events: MonitorEvent[]): Tra
       viewport: ctx.viewport,
       viewId: ctx.viewId,
       device: toDeviceSnapshot(ctx.deviceInfo),
+      user: ctx.user,
+      tags: ctx.tags,
     },
     // 出口兜底脱敏：入口三件套之外的性能 detail / 手动上报旁路在此统一收口。
     // 幂等（已脱敏结构再走一遍不变），error.http.url 的「遮蔽保 query」设计不受影响。

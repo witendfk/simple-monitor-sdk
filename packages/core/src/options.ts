@@ -1,5 +1,5 @@
 import { InitOptions } from '@simple-monitor/types'
-import { generateUUID, toStringValidateOption, validateOption } from '@simple-monitor/utils'
+import { generateUUID, logger, toStringValidateOption, validateOption } from '@simple-monitor/utils'
 
 /**
  * 客户端配置中心（M1 类化，ADR-1）
@@ -22,10 +22,35 @@ export class Options {
   /** 成功请求明细采样率（默认 0.1） */
   apiSampleRate: number = 0.1
   disabled: boolean = false
+  /** 标准错误过滤（S1）：message 命中（子串/正则）即丢弃——只控自动采集，手动 capture 不受控 */
+  ignoreErrors: (string | RegExp)[] = []
+  /** 标准错误过滤（S1）：设置后堆栈帧 URL 均不命中则丢弃 */
+  allowUrls: (string | RegExp)[] = []
+  /** 标准错误过滤（S1）：任一帧 URL 命中即丢弃（优先级高于 allowUrls） */
+  denyUrls: (string | RegExp)[] = []
+  /** consent 门控（S1）：true 时未 setConsent(true) 前行为/性能/API 域不发送，错误域不受限 */
+  requireConsent: boolean = false
   onRouteChange?: InitOptions['onRouteChange']
+
+  /** 数组配置的绑定校验：元素必须是 string 或 RegExp，否则整体忽略 */
+  private bindPatternArray(
+    value: (string | RegExp)[] | undefined,
+    key: string
+  ): (string | RegExp)[] | undefined {
+    if (!Array.isArray(value)) return undefined
+    if (!value.every((v) => typeof v === 'string' || v instanceof RegExp)) {
+      logger.warn(`options.${key} 必须为 (string | RegExp)[]，已忽略`)
+      return undefined
+    }
+    return value
+  }
 
   bindOptions(options: InitOptions = {}): void {
     const {
+      ignoreErrors,
+      allowUrls,
+      denyUrls,
+      requireConsent,
       enableTraceId,
       filterXhrUrlRegExp,
       traceIdFieldName,
@@ -62,6 +87,14 @@ export class Options {
       this.apiSampleRate = Math.min(1, Math.max(0, Number(apiSampleRate) || 0))
     }
     validateOption(disabled, 'disabled', 'boolean') && (this.disabled = !!disabled)
+    const ignoreErrorsBound = this.bindPatternArray(ignoreErrors, 'ignoreErrors')
+    if (ignoreErrorsBound) this.ignoreErrors = ignoreErrorsBound
+    const allowUrlsBound = this.bindPatternArray(allowUrls, 'allowUrls')
+    if (allowUrlsBound) this.allowUrls = allowUrlsBound
+    const denyUrlsBound = this.bindPatternArray(denyUrls, 'denyUrls')
+    if (denyUrlsBound) this.denyUrls = denyUrlsBound
+    validateOption(requireConsent, 'requireConsent', 'boolean') &&
+      (this.requireConsent = !!requireConsent)
     validateOption(onRouteChange, 'onRouteChange', 'function') &&
       (this.onRouteChange = onRouteChange)
     toStringValidateOption(filterXhrUrlRegExp, 'filterXhrUrlRegExp', '[object RegExp]') &&

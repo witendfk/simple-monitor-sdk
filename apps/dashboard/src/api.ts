@@ -110,6 +110,8 @@ export interface ErrorDetail {
   apikey: string
   release?: string
   sessionId: string
+  /** 业务用户身份（setUser，S1） */
+  userId?: string
   page: string
   viewId?: string
   device: Record<string, string>

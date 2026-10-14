@@ -46,6 +46,17 @@ export { logger } from '@simple-monitor/utils'
 
 // ---- 手动上报 ----
 export { log, logToClient } from './external'
+export {
+  captureException,
+  captureMessage,
+  captureExceptionToClient,
+  captureMessageToClient,
+  setUser,
+  setTag,
+  setConsent,
+  type CaptureHint,
+} from './external'
+export { matchesPattern } from './transportData'
 
 // ============ 默认 client 兼容出口（单例语义收敛到这里） ============
 

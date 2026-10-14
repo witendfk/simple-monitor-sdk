@@ -10,7 +10,7 @@
  *    instrumentation 层（browser）持有 original 引用自行负责（见 browser/replace.ts）。
  */
 
-import type { InitOptions, ReportDataType, LogTypes } from '@simple-monitor/types'
+import type { InitOptions, MonitorUser, ReportDataType, LogTypes } from '@simple-monitor/types'
 import { HandlerRegistry } from './subscribe'
 import { SilentFlags } from './flags'
 import { Breadcrumb } from './breadcrumb'
@@ -18,7 +18,12 @@ import { Options } from './options'
 import { TransportData } from './transportData'
 import { BehaviorTracker, sanitizeTrackPayload } from './behavior'
 import { SessionManager } from './session'
-import { logToClient } from './external'
+import {
+  captureExceptionToClient,
+  captureMessageToClient,
+  logToClient,
+  type CaptureHint,
+} from './external'
 import { logger, setPrivacyMaskEnabled } from '@simple-monitor/utils'
 
 export class MonitorClient {
@@ -45,6 +50,12 @@ export class MonitorClient {
   /** init 是否已成功执行（幂等依据） */
   private initialized = false
   private destroyed = false
+  /** 业务用户身份（setUser，S1）：随信封 context.user 上报 */
+  private user?: MonitorUser
+  /** 自由标签（setTag，S1）：随信封 context.tags 上报 */
+  private tags: Record<string, string> = {}
+  /** consent 授予状态（S1）：requireConsent=true 时未授予前行为/性能/API 域静默 */
+  private consentGranted = false
 
   constructor() {
     this.transport = new TransportData({
@@ -52,8 +63,12 @@ export class MonitorClient {
       options: this.options,
       session: this.session,
       getViewId: () => this.viewId,
+      getUser: () => this.user,
+      getTags: () => this.tags,
+      isConsentGranted: () => !this.options.requireConsent || this.consentGranted,
     })
     this.behavior = new BehaviorTracker({
+      isConsentGranted: () => !this.options.requireConsent || this.consentGranted,
       getDsn: () => this.transport.trackDsn,
       getContext: () => ({
         apiKey: this.transport.apikey,
@@ -148,6 +163,54 @@ export class MonitorClient {
   /** 手动上报日志（external.log 的实例方法形态） */
   log(options: LogTypes): void {
     logToClient(options, this)
+  }
+
+  /**
+   * 手动捕获异常（S1）：Error → 提取堆栈；非 Error → 字符串化。
+   * 手动捕获不受 ignoreErrors/allowUrls/denyUrls 过滤（显式调用是明确意图）。
+   */
+  captureException(exception: unknown, hint?: CaptureHint): void {
+    captureExceptionToClient(exception, hint, this)
+  }
+
+  /** 手动上报一条消息（S1）：level 缺省 Warning */
+  captureMessage(message: string, hint?: CaptureHint): void {
+    captureMessageToClient(message, hint, this)
+  }
+
+  /**
+   * 设置业务用户身份（S1）：随后续全部信封 context.user 上报；
+   * 传 null 清除（如登出）。值截断 128 字符（context 字段口径）。
+   */
+  setUser(user: MonitorUser | null): void {
+    if (user === null) {
+      this.user = undefined
+      return
+    }
+    if (user === null || typeof user !== 'object') {
+      logger.warn('setUser 期望对象或 null，已忽略')
+      return
+    }
+    const clean: MonitorUser = {}
+    for (const key of ['id', 'username', 'email'] as const) {
+      const v = user[key]
+      if (typeof v === 'string' && v.length > 0) clean[key] = v.slice(0, 128)
+    }
+    this.user = clean
+  }
+
+  /** 设置自由标签（S1）：随信封 context.tags 上报；值截断 128 字符 */
+  setTag(key: string, value: string | number | boolean): void {
+    if (typeof key !== 'string' || key.length === 0) {
+      logger.warn('setTag key 必须为非空字符串，已忽略')
+      return
+    }
+    this.tags[key.slice(0, 64)] = String(value).slice(0, 128)
+  }
+
+  /** 设置 consent 授予状态（S1）：授予后行为/性能/API 域恢复采集 */
+  setConsent(granted: boolean): void {
+    this.consentGranted = !!granted
   }
 
   /**

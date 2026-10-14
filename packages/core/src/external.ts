@@ -4,7 +4,7 @@
  */
 
 import { ErrorTypes, BreadCrumbTypes, Severity, SeverityUtils } from '@simple-monitor/types'
-import type { LogTypes, IBreadcrumb } from '@simple-monitor/types'
+import type { LogTypes, IBreadcrumb, MonitorUser } from '@simple-monitor/types'
 import {
   isError,
   extractErrorStack,
@@ -16,6 +16,79 @@ import {
 } from '@simple-monitor/utils'
 import type { MonitorClient } from './client'
 import { getDefaultMonitorClient } from './global'
+import { markManualCapture } from './manualCapture'
+
+/** captureException/captureMessage 的可选提示（S1）：level 缺省 Warning，tag 进 customTag */
+export interface CaptureHint {
+  level?: Severity
+  tag?: string
+}
+
+/**
+ * 手动捕获异常（S1）：Error → extractErrorStack 提取堆栈；非 Error → 字符串化。
+ * 标记 manual 后不受 ignoreErrors/allowUrls/denyUrls 过滤。
+ */
+export function captureExceptionToClient(
+  exception: unknown,
+  hint: CaptureHint | undefined,
+  client: MonitorClient
+): void {
+  const level = hint?.level ?? Severity.Warning
+  let error: Record<string, unknown>
+  if (isError(exception)) {
+    // utils/isError 非类型守卫，这里显式收窄
+    const err = exception as Error
+    const parsed = extractErrorStack(err, level)
+    error = {
+      ...(parsed ?? {}),
+      type: ErrorTypes.JAVASCRIPT_ERROR,
+      name: err.name || 'captureException',
+      message: err.message || unknownToString(exception),
+    }
+  } else {
+    error = {
+      type: ErrorTypes.JAVASCRIPT_ERROR,
+      name: 'captureException',
+      level,
+      message: unknownToString(exception),
+      time: getTimestamp(),
+      url: isWxMiniEnv ? getCurrentRoute() : getLocationHref(),
+    }
+  }
+  if (hint?.tag) error.customTag = String(hint.tag)
+  sendManual(error, exception, client)
+}
+
+/** 手动上报一条消息（S1）：LOG_ERROR 通道，level 缺省 Warning */
+export function captureMessageToClient(
+  message: string,
+  hint: CaptureHint | undefined,
+  client: MonitorClient
+): void {
+  logToClient(
+    {
+      message,
+      level: hint?.level ?? Severity.Warning,
+      tag: hint?.tag ?? '',
+      type: ErrorTypes.LOG_ERROR,
+    },
+    client
+  )
+}
+
+/** 手动上报公共尾：manual 标记 + 面包屑 + send（错误对象一并标记，过滤旁路覆盖整条数据链） */
+function sendManual(error: Record<string, unknown>, raw: unknown, client: MonitorClient): void {
+  markManualCapture(error)
+  if (raw !== null && typeof raw === 'object') markManualCapture(raw as object)
+  const breadcrumb: IBreadcrumb = client.breadcrumb
+  breadcrumb.push({
+    type: BreadCrumbTypes.CUSTOMER,
+    category: breadcrumb.getCategory(BreadCrumbTypes.CUSTOMER),
+    data: String(error.message ?? '').slice(0, 128),
+    level: SeverityUtils.fromString(String(error.level ?? Severity.Warning)),
+  })
+  void client.send(error as never)
+}
 
 /**
  * 将一条手动日志写入指定 client（面包屑 + send）
@@ -69,4 +142,29 @@ export function logToClient(
  */
 export function log(options: LogTypes): void {
   logToClient(options, getDefaultMonitorClient())
+}
+
+/** 手动捕获异常（默认 client 便捷入口，S1） */
+export function captureException(exception: unknown, hint?: CaptureHint): void {
+  captureExceptionToClient(exception, hint, getDefaultMonitorClient())
+}
+
+/** 手动上报消息（默认 client 便捷入口，S1） */
+export function captureMessage(message: string, hint?: CaptureHint): void {
+  captureMessageToClient(message, hint, getDefaultMonitorClient())
+}
+
+/** 设置业务用户身份（默认 client 便捷入口，S1） */
+export function setUser(user: MonitorUser | null): void {
+  getDefaultMonitorClient().setUser(user)
+}
+
+/** 设置自由标签（默认 client 便捷入口，S1） */
+export function setTag(key: string, value: string | number | boolean): void {
+  getDefaultMonitorClient().setTag(key, value)
+}
+
+/** 设置 consent 授予状态（默认 client 便捷入口，S1） */
+export function setConsent(granted: boolean): void {
+  getDefaultMonitorClient().setConsent(granted)
 }

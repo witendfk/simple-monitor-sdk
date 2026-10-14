@@ -16,6 +16,7 @@ import type {
   ITransportData,
   DeviceInfo,
   IBreadcrumb,
+  ReportDataType,
 } from '@simple-monitor/types'
 import { isReportDataType, isPerformanceData } from '@simple-monitor/types'
 import type { TransportEnvelope } from '@simple-monitor/protocol'
@@ -30,6 +31,7 @@ import {
   isEmpty,
 } from '@simple-monitor/utils'
 import { createErrorId } from './errorId'
+import { isManualCapture } from './manualCapture'
 import { SDK_VERSION, SDK_NAME } from '@simple-monitor/shared'
 import { toErrorEvent, toPerfEvent, buildEnvelope } from './envelope'
 import { BatchSender } from './batchSender'
@@ -46,6 +48,12 @@ export interface TransportDeps {
   session: SessionManager
   /** 当前路由视图（信封 context.viewId；错误事件自带采集时刻的 viewId） */
   getViewId: () => string
+  /** 业务用户身份（setUser，信封 context.user，S1） */
+  getUser: () => { id?: string; username?: string; email?: string } | undefined
+  /** 自由标签（setTag，信封 context.tags，S1） */
+  getTags: () => Record<string, string>
+  /** consent 是否已授予（requireConsent=false 恒真，S1） */
+  isConsentGranted: () => boolean
 }
 
 /**
@@ -72,6 +80,9 @@ export class TransportData implements ITransportData {
   private readonly options: ClientOptions
   private readonly session: SessionManager
   private readonly getViewId: () => string
+  private readonly getUser: TransportDeps['getUser']
+  private readonly getTags: TransportDeps['getTags']
+  private readonly isConsentGranted: TransportDeps['isConsentGranted']
   /** 设备信息快照（采集端 setup 时写入，信封组装取用） */
   deviceInfo?: DeviceInfo
   private readonly sender: BatchSender
@@ -83,6 +94,9 @@ export class TransportData implements ITransportData {
     this.options = deps.options
     this.session = deps.session
     this.getViewId = deps.getViewId
+    this.getUser = deps.getUser
+    this.getTags = deps.getTags
+    this.isConsentGranted = deps.isConsentGranted
     this.queue = new Queue()
     this.beforeDataReport = undefined
     this.backTrackerId = undefined
@@ -140,6 +154,8 @@ export class TransportData implements ITransportData {
         page: sanitizePageUrl(_global?.location?.href ?? ''),
         viewId: this.getViewId() || undefined,
         deviceInfo: this.deviceInfo,
+        user: this.getUser(),
+        tags: this.getTags(),
       },
       events
     )
@@ -434,6 +450,31 @@ export class TransportData implements ITransportData {
     }
   }
 
+  /**
+   * 标准错误过滤（S1）：ignoreErrors 匹配 message；denyUrls 任一帧命中即弃；
+   * allowUrls 设置后要求至少一帧命中。只作用于自动采集——手动 capture 经
+   * markManualCapture 标记后直接放行（显式调用是明确意图）。
+   */
+  private passesErrorFilters(data: ReportDataType): boolean {
+    if (isManualCapture(data)) return true
+    const { ignoreErrors, allowUrls, denyUrls } = this.options
+    const message = String(data.message ?? '')
+    if (ignoreErrors.some((p) => matchesPattern(message, p))) return false
+    const frameUrls = Array.isArray(data.stack)
+      ? data.stack.map((f: { url?: unknown }) => String(f?.url ?? ''))
+      : []
+    if (denyUrls.length > 0 && frameUrls.some((u) => denyUrls.some((p) => matchesPattern(u, p)))) {
+      return false
+    }
+    if (
+      allowUrls.length > 0 &&
+      !frameUrls.some((u) => allowUrls.some((p) => matchesPattern(u, p)))
+    ) {
+      return false
+    }
+    return true
+  }
+
   /** 性能数据采样（docs/SPEC.md 采样规格：错误 100%，perf 按 sampleRate） */
   private shouldSamplePerf(): boolean {
     const rate = this.options.sampleRate
@@ -464,6 +505,8 @@ export class TransportData implements ITransportData {
     // 判断数据类型并选择对应的 DSN
     // 性能数据走 trackDsn（埋点通道），不走 error 去重
     if (isPerformanceData(data)) {
+      // consent 门控（S1）：未授予前性能域不发送（错误域不受限）
+      if (!this.isConsentGranted()) return
       // 性能采样：在采集出口过滤（省流量也省内存）
       if (!this.shouldSamplePerf()) return
       dsn = this.trackDsn
@@ -472,6 +515,8 @@ export class TransportData implements ITransportData {
         return
       }
     } else if (isReportDataType(data)) {
+      // 标准错误过滤（S1）：ignoreErrors/allowUrls/denyUrls 未命中的自动采集错误丢弃
+      if (!this.passesErrorFilters(data)) return
       dsn = this.errorDsn
       if (isEmpty(dsn)) {
         logger.error('dsn为空，没有传入监控错误上报的dsn地址，请在init中传入')
@@ -521,3 +566,18 @@ export class TransportData implements ITransportData {
 
 // SessionManager 由 client 装配时创建；此处导出类型引用方便测试
 export { SessionManager }
+
+/**
+ * 单值匹配：字符串子串或正则。正则用完后复位 lastIndex——
+ * 用户传入 /g 标志正则时 test() 会推进状态，跨事件共享会漏匹配（P2 挂账既有条目）。
+ */
+export function matchesPattern(value: string, pattern: string | RegExp): boolean {
+  if (typeof pattern === 'string') return value.includes(pattern)
+  const prev = pattern.lastIndex
+  pattern.lastIndex = 0
+  try {
+    return pattern.test(value)
+  } finally {
+    pattern.lastIndex = prev
+  }
+}

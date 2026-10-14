@@ -64,7 +64,7 @@ zod schema 为单一事实来源，TS 类型由 zod 推导；SDK 发送端（生
   sentAt: number,                     // SDK 发送时刻 ms
   auth: { apiKey, release?, env?, sdk: { name, version } },
   session: { sessionId, trackerId },
-  context: { page, referrer?, viewport, viewId?, device? },
+  context: { page, referrer?, viewport, viewId?, device?, user?, tags? },
   events: Event[]
 }
 ```

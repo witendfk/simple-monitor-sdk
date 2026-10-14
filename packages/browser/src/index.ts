@@ -77,4 +77,11 @@ export function __resetInstrumentationForTest(): void {
  * 实现位于 core（extractErrorStack + breadcrumb + transportData.send），
  * 此处转出，避免在 browser 重新声明空函数遮蔽 core 的真实现。
  */
-export { log } from '@simple-monitor/core'
+export {
+  log,
+  captureException,
+  captureMessage,
+  setUser,
+  setTag,
+  setConsent,
+} from '@simple-monitor/core'

@@ -49,8 +49,7 @@ function formatCrumb(b: Crumb): { label: string; text: string; tone: Tone } {
   switch (b.type) {
     case 'Click': {
       // SDK 侧 data 形态两种兼容：{ category, data: '<html>' } 对象或裸 html 字符串
-      const html =
-        typeof d?.data === 'string' ? d.data : typeof b.data === 'string' ? b.data : ''
+      const html = typeof d?.data === 'string' ? d.data : typeof b.data === 'string' ? b.data : ''
       const { tag, cls, text } = parseClickHtml(html)
       const where = cls ? `${tag}.${cls}` : tag
       return {
@@ -192,6 +191,7 @@ export function ErrorDetailView({
         页面 {detail.page || '—'}
         {detail.viewId && ` · 视图 ${detail.viewId}`}
         {detail.release && ` · 发版 ${detail.release}`}
+        {detail.userId && ` · 用户 ${detail.userId}`}
         {` · 会话 ${detail.sessionId.slice(0, 8)}`}
       </p>
 

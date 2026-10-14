@@ -21,6 +21,7 @@ CREATE TABLE IF NOT EXISTS error_events
     page          String            DEFAULT '',
     viewId        String            DEFAULT '',
     device        String            DEFAULT '{}' COMMENT '设备快照 JSON',
+    user_id       LowCardinality(String) DEFAULT '' COMMENT '业务用户身份（setUser，S1）',
     errorName     String            DEFAULT '',
     errorLevel    String            DEFAULT '',
     errorId       String            DEFAULT '' COMMENT 'SDK 流量去重指纹（message 级）',
