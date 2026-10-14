@@ -1,20 +1,19 @@
 import { defineConfig } from 'vite'
+import vue from '@vitejs/plugin-vue'
 import { resolve } from 'path'
 import type { Plugin, Connect } from 'vite'
 import type { ServerResponse } from 'node:http'
 
-// 演示应用（订单管理台）：SDK 接入示例 + demo:full 链路入口。
-// 通过 alias 直接引入各包源码（无需预先 build），改 SDK 代码即时生效。
-
-// 注意：本目录相对仓库根只有两层（examples/demo-app），比旧 vanilla 少一层
-const pkgs = (name: string) => resolve(__dirname, `../../packages/${name}/src/index.ts`)
+// 演示应用（Vue 3 SPA 订单管理台 + 演示剧场）。
+// 依赖形态与真实用户一致：package.json 声明 @simple-monitor/*（workspace 链接到包产物），
+// 不用源码 alias——接入验证走真实的 node_modules 解析与双格式产物。
 
 /** 业务内存态（重启重置；演示级） */
 interface Order {
   id: string
   no: string
   item: string
-  amount: number
+  amount: number | string
   status: 'pending' | 'paid' | 'cancelled'
   createdAt: string
 }
@@ -46,6 +45,8 @@ const orders: Order[] = [
 ]
 let seq = 3
 let faultOn = false
+/** 告警接收器收件箱（演示级内存态） */
+const webhookInbox: Array<{ at: number; payload: string }> = []
 
 function json(res: ServerResponse, code: number, body: unknown): void {
   res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8' })
@@ -75,21 +76,21 @@ function mockApi(): Plugin {
           return json(res, 200, { on: faultOn })
         }
         if (req.method === 'GET' && url === '/api/orders') {
-          // 故障注入：混入一条 amount 为字符串的脏订单——前端渲染 toFixed 自然抛 TypeError，
-          // 是「真实应用脏数据 bug」的形态，被 SDK 作为 JS 异常采集
-          const list: unknown[] = faultOn
-            ? [
-                {
-                  id: 'bad',
-                  no: 'SO-DIRTY-000',
-                  item: '脏数据样例',
-                  amount: 'not-a-number',
-                  status: 'pending',
-                  createdAt: new Date().toISOString(),
-                },
-                ...orders,
-              ]
-            : orders
+          const q = new URL('http://x' + (req.url ?? '')).searchParams
+          const list: unknown[] =
+            faultOn && q.get('dirty') !== '0'
+              ? [
+                  {
+                    id: 'bad',
+                    no: 'SO-DIRTY-000',
+                    item: '脏数据样例',
+                    amount: 'not-a-number',
+                    status: 'pending',
+                    createdAt: new Date().toISOString(),
+                  },
+                  ...orders,
+                ]
+              : orders
           return json(res, 200, list)
         }
         if (req.method === 'POST' && url === '/api/orders') {
@@ -126,8 +127,42 @@ function mockApi(): Plugin {
           order.status = 'cancelled'
           return json(res, 200, order)
         }
+        if (req.method === 'GET' && url === '/api/customers') {
+          return json(res, 200, [
+            { id: 'c1', name: '华东制造集团', plan: 'enterprise', mrr: 12800, status: 'active' },
+            { id: 'c2', name: '南光零售连锁', plan: 'pro', mrr: 3980, status: 'active' },
+            { id: 'c3', name: '启明教育科技', plan: 'pro', mrr: 2980, status: 'trial' },
+            { id: 'c4', name: '北望物流', plan: 'starter', mrr: 980, status: 'active' },
+            { id: 'c5', name: '云杉设计工作室', plan: 'starter', mrr: 680, status: 'churned' },
+          ])
+        }
+        if (req.method === 'GET' && url === '/api/reports/summary') {
+          const q = new URL('http://x' + (req.url ?? '')).searchParams
+          const delay = Math.min(Number(q.get('delay')) || 120, 15000)
+          await new Promise((r) => setTimeout(r, delay))
+          return json(res, 200, {
+            generatedAt: new Date().toISOString(),
+            gmv: 168420,
+            orders: 431,
+            refundRate: 0.021,
+            topItems: [
+              { item: '企业版许可证', count: 42 },
+              { item: '技术支持包', count: 31 },
+              { item: '定制开发', count: 8 },
+            ],
+          })
+        }
+        // 告警接收器：收 alert engine webhook → 内存队列 → 告警接收页轮询展示
+        if (req.method === 'POST' && url === '/webhook-receiver') {
+          const body = await readBody(req)
+          webhookInbox.push({ at: Date.now(), payload: body.slice(0, 2000) })
+          if (webhookInbox.length > 50) webhookInbox.shift()
+          return json(res, 200, { ok: true })
+        }
+        if (req.method === 'GET' && url === '/webhook-receiver/messages') {
+          return json(res, 200, webhookInbox)
+        }
         if (url === '/img/product-banner.svg') {
-          // 故障注入：商品图 404（资源加载错误采集）
           if (faultOn) {
             res.writeHead(404).end('not found')
             return
@@ -146,18 +181,13 @@ function mockApi(): Plugin {
 
 export default defineConfig({
   root: __dirname,
-  plugins: [mockApi()],
-  resolve: {
-    alias: {
-      '@simple-monitor/web': pkgs('web'),
-      '@simple-monitor/browser': pkgs('browser'),
-      '@simple-monitor/web-performance': pkgs('web-performance'),
-      '@simple-monitor/vue': pkgs('vue'),
-      '@simple-monitor/react': pkgs('react'),
-      '@simple-monitor/core': pkgs('core'),
-      '@simple-monitor/shared': pkgs('shared'),
-      '@simple-monitor/utils': pkgs('utils'),
-      '@simple-monitor/types': pkgs('types'),
+  plugins: [vue(), mockApi()],
+  build: {
+    rollupOptions: {
+      input: {
+        index: resolve(__dirname, 'index.html'),
+        blank: resolve(__dirname, 'blank.html'),
+      },
     },
   },
   server: {
@@ -165,10 +195,9 @@ export default defineConfig({
     host: true,
     proxy: {
       // 完整链路演示：SDK dsn 用相对路径 /report/batch，代理到服务端
-      // （DEMO_TARGET 可指向任意实例；默认 apps/server 内存形态）
+      // （DEMO_TARGET 可指向任意实例；断网重放场景在运行时把 dsn 切到 /blackhole）
       '/report': {
         target: process.env.DEMO_TARGET || 'http://localhost:3000',
-        // 诊断日志：非 204（校验失败/限流）时打印服务端返回的问题清单
         configure(proxy) {
           proxy.on('proxyRes', (proxyRes) => {
             if (proxyRes.statusCode !== 204) {

@@ -27,6 +27,10 @@ export {
   setConsent,
 } from '@simple-monitor/browser'
 export type { MonitorUser } from '@simple-monitor/types'
+// 高级接入面（门面聚合原则：常用能力一个包可达，避免用户摸到内部包）
+export { setDebugSink } from '@simple-monitor/utils'
+export { getDefaultMonitorClient, buildEnvelope } from '@simple-monitor/core'
+export type { MonitorClient } from '@simple-monitor/core'
 export type { InitOptions } from '@simple-monitor/types'
 
 // 框架适配已拆子路径（主入口零框架依赖，按需引入）：

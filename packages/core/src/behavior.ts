@@ -87,7 +87,12 @@ export class BehaviorTracker {
   sendBehavior(behavior: BehaviorPayload): void {
     if (this.destroyed) return
     // consent 门控（S1）：未授予前行为域不发送
-    if (this.deps.isConsentGranted && !this.deps.isConsentGranted()) return
+    if (this.deps.isConsentGranted && !this.deps.isConsentGranted()) {
+      logger.debug(
+        `[consent] 未授予，拦截 behavior: ${behavior.behaviorType}${'name' in behavior ? `:${String(behavior.name)}` : ''}`
+      )
+      return
+    }
     if (!roll(this.deps.getTrackSampleRate())) return
     // 声明式入口（data-track-props）与代码埋点在此统一对齐 LIMITS（§3.3 P2）：
     // name ≤128 / props 键数 ≤32 / 序列化 ≤2KB——超限丢 props 而非整包拒绝
@@ -102,7 +107,10 @@ export class BehaviorTracker {
   sendApi(api: ApiPayload): void {
     if (this.destroyed) return
     // consent 门控（S1）：未授予前成功 API 明细不发送
-    if (this.deps.isConsentGranted && !this.deps.isConsentGranted()) return
+    if (this.deps.isConsentGranted && !this.deps.isConsentGranted()) {
+      logger.debug(`[consent] 未授予，拦截 api 明细: ${api.method} ${api.url}`)
+      return
+    }
     if (!roll(this.deps.getApiSampleRate())) return
     this.enqueue({ kind: 'api', api })
   }
