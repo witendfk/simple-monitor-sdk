@@ -40,7 +40,7 @@ const nav = [
       <router-view />
       <p class="note">
         <b>SDK 接入说明</b>——本应用以真实依赖形态接入 <code>@simple-monitor/web</code>：
-        入口仅一处 <code>src/sdk.ts</code> 的 init()，框架错误经 <code>app.use(MonitorVue)</code>
+        入口仅一处：应用入口 <code>main.ts</code> 的 init()，框架错误经 <code>app.use(MonitorVue)</code>
         自动上报。右下角「🎬 演示导演台」提供成对设计的场景（宕机风暴 / 断网重放 / 流量脉冲…），
         每个场景对应看板一张画面，SDK 决策日志（consent 拦截 / 过滤命中）在面板内可见。
       </p>
