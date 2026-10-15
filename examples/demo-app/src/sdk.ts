@@ -17,4 +17,7 @@ init({
   release: 'v0.1.0-demo',
   enableTraceId: true, // W3C traceparent 注入（链路串联演示）
   debug: true, // 演示剧场：SDK 决策过程可视化
+  // 行为埋点默认全关（采集决定权在接入方）：dwell 在此显式开启自动结算；
+  // PV 不开自动——router.afterEach 里显式调 trackPageView()，上报时机接入方掌握（见 router.ts）
+  behavior: { dwell: true },
 })

@@ -42,6 +42,7 @@ interface BehaviorRow extends HeadRow {
   behavior_type: string
   name: string
   props: string
+  tags: string
   url: string
   load_type: string
   referrer_host: string
@@ -111,6 +112,7 @@ export function behaviorEventToRow(e: NormalizedEvent, ts: string): BehaviorRow 
     behavior_type: e.type,
     name: str('name'),
     props: b['props'] !== undefined ? JSON.stringify(b['props']) : '',
+    tags: b['tags'] !== undefined ? JSON.stringify(b['tags']) : '',
     url: str('url'),
     load_type: str('loadType'),
     referrer_host: str('referrerHost'),

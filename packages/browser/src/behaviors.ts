@@ -9,13 +9,14 @@
  * PV 同 URL 连续合并；监听均为 addEventListener（不与 ADR-3 的原生包装冲突）。
  */
 import type { MonitorClient } from '@simple-monitor/core'
+import { getDefaultMonitorClient } from '@simple-monitor/core'
 
 /** 曝光停留定时器的元素挂载标记 */
 interface ExposeElement extends HTMLElement {
   __exposeTimer?: ReturnType<typeof setTimeout>
 }
 
-let lastPvUrl = ''
+let lastPvUrl: string | undefined = undefined
 /** 曝光去重：viewId + 埋点名 */
 const exposed = new Set<string>()
 /** 曝光节流：selector → 上次触发时间 */
@@ -72,8 +73,8 @@ function attribution(): {
   return out
 }
 
-/** PV（首次加载由 setupBehaviors 调；路由变化由 handleHistoryEvent 调） */
-export function trackPageView(
+/** PV（自动模式：首次加载由 setupBehaviors 调；路由变化由 handleHistoryEvent 调——均需 behavior.pageView 显式开启） */
+export function trackPageViewInternal(
   client: MonitorClient,
   forcedLoadType?: 'navigate' | 'reload' | 'back_forward',
   isFirstLoad = false
@@ -89,6 +90,14 @@ export function trackPageView(
     // 来源归因仅在首次加载 PV 携带（SPA 内部路由不改变来源）
     ...(isFirstLoad ? attribution() : {}),
   })
+}
+
+/**
+ * 手动 PV（公开 API，接入方显式调用）：SPA 在 router 钩子里自行决定上报时机。
+ * 复用自动模式的同 URL 去重；`attribution: true` 携带来源归因（手动首屏 PV 用）。
+ */
+export function trackPageView(options: { attribution?: boolean } = {}): void {
+  trackPageViewInternal(getDefaultMonitorClient(), undefined, options.attribution === true)
 }
 
 /**
@@ -249,11 +258,24 @@ function setupWhiteScreen(client: MonitorClient): void {
 }
 
 /** 装配全部行为采集器（setupReplace 末尾调用一次；幂等） */
+/** 测试专用：复位 setupBehaviors 的幂等标志（jsdom 每用例独立环境依赖此口） */
+export function __resetBehaviorsForTest(): void {
+  initialized = false
+  lastPvUrl = undefined
+}
+
 export function setupBehaviors(client: MonitorClient): void {
   if (initialized || typeof window === 'undefined' || typeof document === 'undefined') return
   initialized = true
-  trackPageView(client, loadType(), true)
-  setupDwell(client)
+  // 行为埋点域默认全关（采集决定权在接入方，量由接入方负责）：
+  // PV/dwell 仅在 init behavior 显式开启时自动；手动形态 trackPageView() 不受此限。
+  // 曝光（data-expose 声明式）、代码埋点（data-track/track()）本就是显式声明，白屏属稳定性，均不受此限。
+  if (client.options.behavior.pageView) {
+    trackPageViewInternal(client, loadType(), true)
+  }
+  if (client.options.behavior.dwell) {
+    setupDwell(client)
+  }
   setupDeclarative(client)
   setupWhiteScreen(client)
 }

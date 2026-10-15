@@ -85,3 +85,4 @@ export {
   setTag,
   setConsent,
 } from '@simple-monitor/core'
+export { trackPageView } from './behaviors'

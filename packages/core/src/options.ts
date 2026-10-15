@@ -30,6 +30,8 @@ export class Options {
   denyUrls: (string | RegExp)[] = []
   /** consent 门控（S1）：true 时未 setConsent(true) 前行为/性能/API 域不发送，错误域不受限 */
   requireConsent: boolean = false
+  /** 行为埋点域开关（默认全关，接入方显式开启——显式 API trackPageView 不受此限） */
+  behavior: { pageView: boolean; dwell: boolean } = { pageView: false, dwell: false }
   onRouteChange?: InitOptions['onRouteChange']
 
   /** 数组配置的绑定校验：元素必须是 string 或 RegExp，否则整体忽略 */
@@ -95,6 +97,10 @@ export class Options {
     if (denyUrlsBound) this.denyUrls = denyUrlsBound
     validateOption(requireConsent, 'requireConsent', 'boolean') &&
       (this.requireConsent = !!requireConsent)
+    if (options.behavior && typeof options.behavior === 'object') {
+      this.behavior.pageView = options.behavior.pageView === true
+      this.behavior.dwell = options.behavior.dwell === true
+    }
     validateOption(onRouteChange, 'onRouteChange', 'function') &&
       (this.onRouteChange = onRouteChange)
     toStringValidateOption(filterXhrUrlRegExp, 'filterXhrUrlRegExp', '[object RegExp]') &&

@@ -27,6 +27,8 @@ export interface BehaviorTrackerDeps {
   readonly getApiSampleRate: () => number
   /** consent 是否已授予（未提供视为恒授予；S1） */
   readonly isConsentGranted?: () => boolean
+  /** 全局属性取值器（setTag → track 事件级 tags，分析维度用） */
+  readonly getTags?: () => Record<string, string>
 }
 
 function roll(rate: number): boolean {
@@ -100,6 +102,11 @@ export class BehaviorTracker {
       behavior.behaviorType === 'track' && typeof behavior.name === 'string'
         ? { ...behavior, ...sanitizeTrackPayload(behavior.name, behavior.props) }
         : behavior
+    // 全局属性事件级落地（setTag → tags）：track 事件自动快照，接入方无需手带
+    if (normalized.behaviorType === 'track' && this.deps.getTags) {
+      const tags = this.deps.getTags()
+      if (Object.keys(tags).length > 0) normalized.tags = { ...tags }
+    }
     this.enqueue({ kind: 'behavior', behavior: normalized })
   }
 

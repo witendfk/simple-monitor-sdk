@@ -45,6 +45,14 @@ export interface InitOptions
   denyUrls?: (string | RegExp)[]
   /** consent 门控：开启后未 setConsent(true) 前只发送错误域，行为/性能/API 域静默不采（S1） */
   requireConsent?: boolean
+  /**
+   * 行为埋点域开关（默认全关——采集决定权在接入方，量由接入方负责）：
+   *  - pageView: true 自动采集 PV（首次加载 + 路由变更，含来源归因）
+   *  - dwell: true 自动结算停留时长
+   *  手动形态：trackPageView()（SPA 在 router 钩子里自己调，时机完全由接入方掌握）；
+   *  曝光/代码埋点本就是声明式/显式调用，不受此开关影响。
+   */
+  behavior?: { pageView?: boolean; dwell?: boolean }
 }
 
 /** 业务用户身份（setUser；随信封 context.user 上报，S1） */

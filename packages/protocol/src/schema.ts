@@ -161,6 +161,8 @@ export const BehaviorPayloadSchema = z.discriminatedUnion('behaviorType', [
       .record(z.string(), z.unknown())
       .refine((p) => Object.keys(p ?? {}).length <= LIMITS.trackPropsKeys)
       .optional(),
+    /** 全局属性快照（setTag，事件级落地——分析可当维度切；发送端由 SDK 合并，接入方无需手带） */
+    tags: z.record(z.string(), z.string()).optional(),
     from: z.enum(['api', 'declarative']),
   }),
 ])

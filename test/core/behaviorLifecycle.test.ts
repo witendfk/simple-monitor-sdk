@@ -107,6 +107,7 @@ describe('行为通道离场生命周期（§3.3 P1）', () => {
       apikey: 'k',
       trackSampleRate: 1,
       apiSampleRate: 1,
+      behavior: { pageView: true, dwell: true }, // 行为埋点默认关闭，自动模式需显式开启
     })
     setupReplace(client) // PV 入缓冲，dwell 从此刻计时
 

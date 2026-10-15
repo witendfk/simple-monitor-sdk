@@ -84,6 +84,7 @@ export class MonitorClient {
       }),
       getTrackSampleRate: () => this.options.trackSampleRate,
       getApiSampleRate: () => this.options.apiSampleRate,
+      getTags: () => this.tags,
     })
   }
 

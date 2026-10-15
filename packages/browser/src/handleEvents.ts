@@ -15,7 +15,7 @@ import { handleConsole } from '@simple-monitor/core'
 import type { MonitorClient } from '@simple-monitor/core'
 import type { ResourceErrorTarget, MonitorHttp } from '@simple-monitor/types'
 import { viewIdFromUrl } from './viewId'
-import { trackPageView } from './behaviors'
+import { trackPageViewInternal } from './behaviors'
 
 /**
  * 订阅 JS 运行时错误（window error 事件分流后的代码错误通道）
@@ -233,8 +233,11 @@ export function handleHistoryEvent(client: MonitorClient): void {
       // 更新路由视图标识：此后的错误归因到新视图（M3）
       client.viewId = viewIdFromUrl(data.to)
 
-      // 行为域 PV（M7 ADR-8）：路由变化即 PV，同 URL 合并由 trackPageView 内部处理
-      trackPageView(client)
+      // 行为域 PV（M7 ADR-8）：路由变化即 PV，同 URL 合并由 trackPageView 内部处理。
+      // behavior.pageView 未显式开启时不自动（接入方可用 trackPageView 手动接管时机）
+      if (client.options.behavior.pageView) {
+        trackPageViewInternal(client)
+      }
 
       client.breadcrumb.push({
         type: BreadCrumbTypes.ROUTE,
