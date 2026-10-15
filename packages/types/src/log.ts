@@ -2,7 +2,7 @@
  * 手动上报日志类型定义
  */
 
-import { Severity } from './Severity'
+import type { SeverityLevel } from './Severity'
 import { TNumStrObj } from './common'
 
 /**
@@ -13,8 +13,8 @@ export interface LogTypes {
   message: TNumStrObj
   /** 自定义标签，用于分类筛选 */
   tag?: TNumStrObj
-  /** 日志级别 */
-  level?: Severity
+  /** 日志级别（字符串字面量，见 SeverityLevel） */
+  level?: SeverityLevel
   /** 异常对象，会提取堆栈信息 */
   ex?: Error | any
   /** 错误类型 */

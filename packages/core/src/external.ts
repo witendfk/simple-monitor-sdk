@@ -4,7 +4,7 @@
  */
 
 import { ErrorTypes, BreadCrumbTypes, Severity, SeverityUtils } from '@simple-monitor/types'
-import type { LogTypes, IBreadcrumb, MonitorUser } from '@simple-monitor/types'
+import type { LogTypes, IBreadcrumb, MonitorUser, SeverityLevel } from '@simple-monitor/types'
 import {
   isError,
   extractErrorStack,
@@ -18,9 +18,10 @@ import type { MonitorClient } from './client'
 import { getDefaultMonitorClient } from './global'
 import { markManualCapture } from './manualCapture'
 
-/** captureException/captureMessage 的可选提示（S1）：level 缺省 Warning，tag 进 customTag */
+/** captureException/captureMessage 的可选提示（S1）：level 缺省 'warning'，tag 进 customTag */
 export interface CaptureHint {
-  level?: Severity
+  /** 字符串字面量（SeverityLevel）——业务面零运行时枚举依赖 */
+  level?: SeverityLevel
   tag?: string
 }
 
@@ -33,7 +34,7 @@ export function captureExceptionToClient(
   hint: CaptureHint | undefined,
   client: MonitorClient
 ): void {
-  const level = hint?.level ?? Severity.Warning
+  const level = (hint?.level ?? Severity.Warning) as Severity
   let error: Record<string, unknown>
   if (isError(exception)) {
     // utils/isError 非类型守卫，这里显式收窄
@@ -106,7 +107,8 @@ export function logToClient(
   // 如果是 Error 对象，提取堆栈信息
   let errorInfo: any = {}
   if (isError(ex)) {
-    const stackResult = extractErrorStack(ex, level)
+    // SeverityLevel 与 Severity 的 wire 值一一对应（SeverityLevel = `${Severity}`），此处收窄安全
+    const stackResult = extractErrorStack(ex, level as Severity)
     if (stackResult) {
       errorInfo = stackResult
     }

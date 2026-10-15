@@ -1,7 +1,7 @@
 {
   "name": "@simple-monitor/react",
   "version": "0.1.0",
-  "description": "React platform adapter for Simple Monitor SDK",
+  "description": "React adapter for Simple Monitor (ErrorBoundary) — 亦可经 @simple-monitor/web/react 引入；peer: react>=16.8",
   "main": "./dist/index.js",
   "module": "./dist/index.mjs",
   "types": "./dist/index.d.mts",

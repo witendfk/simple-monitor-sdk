@@ -1,7 +1,7 @@
 {
   "name": "@simple-monitor/web-performance",
   "version": "0.1.0",
-  "description": "Web performance monitoring for Simple Monitor SDK",
+  "description": "Standalone web performance collection (Web Vitals/NT/LongTask/RT) — 可脱离错误采集单独接入",
   "main": "./dist/index.js",
   "module": "./dist/index.mjs",
   "types": "./dist/index.d.mts",

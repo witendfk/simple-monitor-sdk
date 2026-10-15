@@ -1,7 +1,7 @@
 {
   "name": "@simple-monitor/utils",
   "version": "0.1.0",
-  "description": "Utility functions for Simple Monitor SDK",
+  "description": "[internal] Utilities (privacy mask/logger/session) for Simple Monitor packages",
   "main": "./dist/index.js",
   "module": "./dist/index.mjs",
   "types": "./dist/index.d.mts",

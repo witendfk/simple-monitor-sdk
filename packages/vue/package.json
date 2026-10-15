@@ -1,7 +1,7 @@
 {
   "name": "@simple-monitor/vue",
   "version": "0.1.0",
-  "description": "Vue platform adapter for Simple Monitor SDK",
+  "description": "Vue adapter for Simple Monitor (MonitorVue errorHandler) — 亦可经 @simple-monitor/web/vue 引入；peer: vue>=2",
   "main": "./dist/index.js",
   "module": "./dist/index.mjs",
   "types": "./dist/index.d.mts",

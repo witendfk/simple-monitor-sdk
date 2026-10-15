@@ -233,8 +233,9 @@ export const SCENARIOS: Scenario[] = [
       try {
         ;(JSON.parse('{ "rate": "x" }') as { rate: number }).rate.toFixed(2)
       } catch (err) {
-        client.captureException(err, { tag: 'checkout-config' })
-        log('captureException 已发送（TypeError / checkout-config）')
+        // level 直接传字符串字面量——业务面零运行时枚举依赖
+        client.captureException(err, { tag: 'checkout-config', level: 'high' })
+        log("captureException 已发送（TypeError / checkout-config / level:'high'）")
       }
       await new Promise((r) => setTimeout(r, 500))
       log('完成。看板该错误详情页应显示「· 用户 u-1001」')

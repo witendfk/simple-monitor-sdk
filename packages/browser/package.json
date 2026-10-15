@@ -1,7 +1,7 @@
 {
   "name": "@simple-monitor/browser",
   "version": "0.1.0",
-  "description": "Browser platform adapter for Simple Monitor SDK",
+  "description": "[internal] Browser instrumentation for Simple Monitor — 由 @simple-monitor/web 聚合，无独立兼容承诺",
   "main": "./dist/index.js",
   "module": "./dist/index.mjs",
   "types": "./dist/index.d.mts",

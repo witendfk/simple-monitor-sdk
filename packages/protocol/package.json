@@ -1,7 +1,7 @@
 {
   "name": "@simple-monitor/protocol",
   "version": "0.1.0",
-  "description": "Wire protocol v1 for Simple Monitor: zod schemas + types shared by SDK (send side) and server (receive side)",
+  "description": "Simple Monitor wire protocol v1 — 契约单源（zod）：服务端/CLI/测试与 SDK 共享；SDK 侧仅 import type（生产零运行时）",
   "main": "./dist/index.js",
   "module": "./dist/index.mjs",
   "types": "./dist/index.d.mts",

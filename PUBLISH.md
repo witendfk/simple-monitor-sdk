@@ -30,6 +30,24 @@ pnpm release
 - [ ] CI 已配置 `NPM_TOKEN` secret（.github/workflows，release job 可选）
 - [ ] `node14-smoke` job 绿（ci.yml——兼容口径的验证依据）
 
+## 发布分层（npm 描述与兼容承诺对齐）
+
+10 个包全量发布（依赖链所需：server 装 protocol、平台包依赖 core），但兼容承诺分三层——
+npm description 已按层标注（`[internal]` 前缀 = 无独立兼容承诺）：
+
+| 层 | 包 | 承诺 |
+| --- | --- | --- |
+| 主入口 | `@simple-monitor/web` | 业务唯一推荐入口：semver + CHANGELOG + 破坏性变更发版 |
+| 框架适配 | `web/vue` 子路径、`@simple-monitor/vue`、`@simple-monitor/react` | 面向框架组织；peer dep 由宿主提供 |
+| 独立场景 | `@simple-monitor/web-performance` | 可脱离错误采集单独接入 |
+| 内部构建块 | protocol¹ / types / utils / shared / core / browser | `[internal]`：SDK 与服务端的实现细节，无独立迁移承诺；直接引用视为高级场景 |
+
+¹ protocol 是「契约单源」例外：服务端/CLI/测试与 SDK 共享同一份 zod schema，
+schema 变更走协议演进纪律（只加可选字段版本不变）。
+
+业务面运行时纪律：公开 API 不暴露运行时枚举（等级等用字符串字面量联合，
+types 包对业务仅 `import type`）。
+
 ## 兼容性口径（对外承诺）
 
 - **`@simple-monitor/protocol` / `types` / `utils`：Node ≥ 14**——产物为 ES2020 target 的 CJS+ESM 双格式（`index.js` / `index.mjs`），无版本敏感 API（core 的 AbortSignal.timeout / CompressionStream 属浏览器包且有降级守卫）。验证依据：CI `node14-smoke` job（node:14 容器 require 三包产物 + 行为断言）。

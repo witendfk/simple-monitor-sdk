@@ -1,7 +1,7 @@
 {
   "name": "@simple-monitor/core",
   "version": "0.1.0",
-  "description": "Core monitoring logic for Simple Monitor SDK",
+  "description": "[internal] Core composition root (client/transport/behavior) — 高级场景（微前端多实例/自定义拼装）直接引用需自担兼容风险",
   "main": "./dist/index.js",
   "module": "./dist/index.mjs",
   "types": "./dist/index.d.mts",
