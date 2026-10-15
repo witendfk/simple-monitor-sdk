@@ -77,7 +77,7 @@ export const createClsAccumulator = (): ClsAccumulator => {
 export const initCLS = (
   store: MetricsStore,
   report: IReportHandler,
-  immediately = true,
+  _immediately = true,
   scoreConfig?: IScoreConfig
 ): void => {
   if (!isPerformanceObserverSupported()) {
@@ -102,7 +102,8 @@ export const initCLS = (
     } as IMetrics
 
     store.set(metricsName.CLS, metrics)
-    if (immediately) report(metrics)
+    // CLS 仅在 hidden 定稿——hidden 即终值上报（原 if(immediately) 门控使默认形态永不上报）
+    report(metrics)
   }
 
   onHidden(stopListening, true)

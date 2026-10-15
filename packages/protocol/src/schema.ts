@@ -103,6 +103,19 @@ export const KNOWN_METRIC_NAMES = [
   'fps',
   'api-complete-time',
   'long-task',
+  // S2 结构化拆行（navigation-timing / long-task detail 的分位聚合行）
+  'ttfb',
+  'nt-dns',
+  'nt-tcp',
+  'nt-ssl',
+  'nt-download',
+  'nt-dom-parse',
+  'nt-defer-exec',
+  'nt-dcl-callback',
+  'nt-resource-load',
+  'long-task-low',
+  'long-task-mid',
+  'long-task-high',
 ] as const
 
 /** 面包屑（用户行为）单条 */

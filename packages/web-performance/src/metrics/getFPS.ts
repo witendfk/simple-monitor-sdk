@@ -19,9 +19,17 @@ export const initFPS = (
       store.set(metricsName.FPS, metrics)
       if (immediately) {
         report(metrics)
+        return
       }
+      // immediately=false（批量形态）：hidden 兜底补报一次
+      onHidden(() => {
+        if (reported) return
+        reported = true
+        report(metrics)
+      }, true)
     })
     .catch(() => {
       /* 采样异常静默：监控自身不允许产生 unhandled rejection */
     })
+  let reported = false
 }

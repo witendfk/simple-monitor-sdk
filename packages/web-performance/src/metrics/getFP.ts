@@ -49,4 +49,12 @@ export const initFP = (
     .catch((error) => {
       console.error(error)
     })
+  // immediately=false（批量形态）：FCP/FP 值在采到后不变，hidden 兜底补报一次
+  onHidden(() => {
+    if (!reported && store.has(metricsName.FP)) {
+      reported = true
+      report(store.get(metricsName.FP))
+    }
+  }, true)
+  let reported = false
 }

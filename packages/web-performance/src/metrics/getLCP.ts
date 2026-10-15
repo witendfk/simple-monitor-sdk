@@ -34,7 +34,8 @@ export const initLCP = (
   const lcp = { value: undefined as PerformanceEntry | undefined }
   const po = getLCP(lcp)
 
-  const stopListening = (): void => {
+  let reported = false
+  const finalize = (fromHidden: boolean): void => {
     // 清空 observer 缓冲区里尚未回调的条目，避免漏采
     if (po?.takeRecords) {
       po.takeRecords().forEach((entry: PerformanceEntry) => {
@@ -51,19 +52,28 @@ export const initLCP = (
     if (!value || value.startTime == null) return
 
     if (!store.has(metricsName.LCP)) {
-      const metrics = {
+      store.set(metricsName.LCP, {
         name: metricsName.LCP,
         value: roundByFour(value.startTime, 2),
         score: calcScore(metricsName.LCP, value.startTime, scoreConfig),
-      } as IMetrics
-      store.set(metricsName.LCP, metrics)
-      if (immediately) report(metrics)
+      } as IMetrics)
+    }
+    // hidden 终值必报；立即形态在交互定格时即报（reported 防重复）
+    if ((fromHidden || immediately) && !reported) {
+      reported = true
+      report(store.get(metricsName.LCP))
     }
   }
 
   // LCP 定义为「用户首次交互前的最大内容绘制」，交互或页面隐藏即定格
-  onHidden(stopListening, true)
+  onHidden(() => finalize(true), true)
   ;['click', 'keydown'].forEach((event: string) => {
-    addEventListener(event, stopListening, { once: true, capture: true })
+    addEventListener(
+      event,
+      () => {
+        finalize(false)
+      },
+      { once: true, capture: true }
+    )
   })
 }

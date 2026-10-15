@@ -27,7 +27,7 @@ import calcScore from '../lib/calculateScore'
 export const initINP = (
   store: MetricsStore,
   report: IReportHandler,
-  immediately = true,
+  _immediately = true,
   scoreConfig?: IScoreConfig
 ): void => {
   if (!isPerformanceObserverSupported()) {
@@ -76,7 +76,8 @@ export const initINP = (
       } as IMetrics
 
       store.set(metricsName.INP, metrics)
-      if (immediately) report(metrics)
+      // INP 在 hidden 定稿（P98 需全量交互样本）——终值必报
+      report(metrics)
     }
   }
 

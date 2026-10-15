@@ -60,10 +60,20 @@ export interface PagePerf {
   clsP75: number | null
   inpP75: number | null
   fcpP75: number | null
+  ttfbP75: number | null
 }
 
 export interface PerfQuantiles {
   metric: string
+  count: number
+  p50: number | null
+  p75: number | null
+  p95: number | null
+}
+
+/** 性能指标小时趋势点（S2：perf_stats 物化视图聚合） */
+export interface PerfTrendPoint {
+  hour: string
   count: number
   p50: number | null
   p75: number | null
@@ -109,6 +119,8 @@ export interface IEventStorage {
   errorGroups(apikey: string, limit: number, sinceMs?: number): Promise<ErrorGroup[]>
   errorDetail(apikey: string, fingerprint: string): Promise<NormalizedEvent | null>
   performanceQuantiles(apikey: string, metric: string, sinceMs: number): Promise<PerfQuantiles>
+  /** 指标小时趋势（S2）：按小时 TDigest 分位（perf_stats MV 聚合） */
+  performanceTrend(apikey: string, metric: string, hours: number): Promise<PerfTrendPoint[]>
   /** 最近行为事件（M7 通道冒烟 / M9 事件浏览器雏形） */
   recentBehaviors(apikey: string, limit: number): Promise<Array<Record<string, unknown>>>
   /** 指纹错误计数（M7.5 P1 Issue 对账的事实源：CH 为事件事实，PG 只存可变状态） */

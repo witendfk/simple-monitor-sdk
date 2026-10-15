@@ -10,7 +10,13 @@ import { Injectable, type OnApplicationShutdown } from '@nestjs/common'
 import { createClient, type ClickHouseClient } from '@clickhouse/client'
 import { toClickHouseDateTime } from './clickhouse-datetime'
 import type { NormalizedEvent } from '../ingest/normalize'
-import type { ErrorGroup, IEventStorage, OverviewStats, PerfQuantiles } from './event-storage'
+import type {
+  ErrorGroup,
+  IEventStorage,
+  OverviewStats,
+  PerfQuantiles,
+  PerfTrendPoint,
+} from './event-storage'
 import { behaviorDetailFields, type PagePerf, type TrendBucket } from './event-storage'
 
 /** 错误行（error_events 表，列名 snake_case） */
@@ -388,6 +394,39 @@ export class ClickHouseStorage implements IEventStorage, OnApplicationShutdown {
     }
   }
 
+  /** 指标小时趋势（S2）：perf_stats MV 的 TDigest state 跨小时 merge，按小时出分位 */
+  async performanceTrend(apikey: string, metric: string, hours: number): Promise<PerfTrendPoint[]> {
+    const since = toClickHouseDateTime(new Date(Date.now() - hours * 3600_000))
+    const rs = await this.client.query({
+      query: `SELECT
+                hour,
+                sum(count) AS count,
+                quantileTDigestMerge(0.5)(quantiles) AS p50,
+                quantileTDigestMerge(0.75)(quantiles) AS p75,
+                quantileTDigestMerge(0.95)(quantiles) AS p95
+              FROM perf_stats_mv
+              WHERE apikey = {apikey:String} AND metric_name = {metric:String} AND hour >= {since:DateTime}
+              GROUP BY hour
+              ORDER BY hour`,
+      query_params: { apikey, metric, since },
+      format: 'JSONEachRow',
+    })
+    const rows = await rs.json<{
+      hour: string
+      count: string
+      p50: number | null
+      p75: number | null
+      p95: number | null
+    }>()
+    return rows.map((r) => ({
+      hour: String(r.hour).slice(0, 16),
+      count: Number(r.count ?? 0),
+      p50: r.p50,
+      p75: r.p75,
+      p95: r.p95,
+    }))
+  }
+
   /** 行为明细全列查回（P2 明细完整性：PV 来源/track 属性/停留时长与 Memory 等价） */
   async recentBehaviors(apikey: string, limit: number): Promise<Array<Record<string, unknown>>> {
     const rs = await this.client.query({
@@ -455,7 +494,8 @@ export class ClickHouseStorage implements IEventStorage, OnApplicationShutdown {
                 quantileTDigest(0.75)(if(metric_name = 'largest-contentful-paint', metric_value, NULL)) AS lcp,
                 quantileTDigest(0.75)(if(metric_name = 'cumulative-layout-shift', metric_value, NULL)) AS cls,
                 quantileTDigest(0.75)(if(metric_name = 'interaction-to-next-paint', metric_value, NULL)) AS inp,
-                quantileTDigest(0.75)(if(metric_name = 'first-contentful-paint', metric_value, NULL)) AS fcp
+                quantileTDigest(0.75)(if(metric_name = 'first-contentful-paint', metric_value, NULL)) AS fcp,
+                quantileTDigest(0.75)(if(metric_name = 'ttfb', metric_value, NULL)) AS ttfb
               FROM perf_events
               WHERE apikey = {apikey:String} AND ts >= {since:DateTime}
               GROUP BY page
@@ -471,6 +511,7 @@ export class ClickHouseStorage implements IEventStorage, OnApplicationShutdown {
       clsP75: r.cls === null ? null : Number(r.cls),
       inpP75: r.inp === null ? null : Number(r.inp),
       fcpP75: r.fcp === null ? null : Number(r.fcp),
+      ttfbP75: r.ttfb === null ? null : Number(r.ttfb),
     }))
   }
 

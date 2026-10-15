@@ -81,6 +81,15 @@ export interface PagePerf {
   clsP75: number | null
   inpP75: number | null
   fcpP75: number | null
+  ttfbP75: number | null
+}
+
+export interface PerfTrendPoint {
+  hour: string
+  count: number
+  p50: number | null
+  p75: number | null
+  p95: number | null
 }
 
 export interface PerfQuantiles {
@@ -218,6 +227,10 @@ export const api = {
   performance: (metric: string, sinceMinutes: number) =>
     getJson<PerfQuantiles>(
       `/performance?metric=${encodeURIComponent(metric)}&sinceMinutes=${sinceMinutes}`
+    ),
+  performanceTrend: (metric: string, hours = 24) =>
+    getJson<PerfTrendPoint[]>(
+      `/performance/trend?metric=${encodeURIComponent(metric)}&hours=${hours}`
     ),
   sourcemaps: (release?: string) =>
     getJson<SourcemapArtifactInfo[]>(

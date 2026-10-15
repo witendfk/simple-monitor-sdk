@@ -197,12 +197,66 @@ export function toPerfMetric(name: string, raw: unknown): PerfMetric | null {
   }
 }
 
+/**
+ * 结构化指标拆行（S2 性能结构化）：需要分位/分布聚合的字段从 detail 提为独立指标行
+ * （CH perf_stats 按 metric_name 自动聚合，无需 JSONExtract）。
+ *  - navigation-timing → ttfb + nt-* 九段（连接/解析/资源加载各阶段 ms）
+ *  - long-task → long-task-low/mid/high（三档任务计数）
+ * 原行保留（加性：navigation-timing 主值/long-task 总数不变，detail 照旧），协议只加不改。
+ * 只拆「需要聚合」的：RT 类型平均耗时等仅 avg 需求的留在 detail。
+ */
+function appendSplitRows(list: PerfMetric[], name: string, raw: unknown): void {
+  if (!raw || typeof raw !== 'object') return
+  const detailSource = (raw as { detail?: Record<string, unknown> }).detail
+  const detail: Record<string, unknown> | undefined =
+    detailSource ?? (name === 'navigation-timing' ? (raw as Record<string, unknown>) : undefined)
+  if (!detail) return
+
+  if (name === 'navigation-timing') {
+    const num = (v: unknown): number | null =>
+      typeof v === 'number' && Number.isFinite(v) ? Math.round(v) : null
+    const rows: Array<[string, unknown]> = [
+      ['ttfb', detail['ttfb']],
+      ['nt-dns', detail['dnsLookup']],
+      ['nt-tcp', detail['initialConnection']],
+      ['nt-ssl', detail['ssl']],
+      ['nt-download', detail['contentDownload']],
+      ['nt-dom-parse', detail['domParse']],
+      ['nt-defer-exec', detail['deferExecuteDuration']],
+      ['nt-dcl-callback', detail['domContentLoadedCallback']],
+      ['nt-resource-load', detail['resourceLoad']],
+    ]
+    for (const [rowName, v] of rows) {
+      const value = num(v)
+      if (value !== null && value >= 0) list.push({ name: rowName, value, unit: 'ms' })
+    }
+    return
+  }
+
+  if (name === 'long-task') {
+    const tiers = detail['tiers']
+    if (!tiers || typeof tiers !== 'object') return
+    const t = tiers as Record<string, unknown>
+    for (const [tier, key] of [
+      ['long-task-low', 'low'],
+      ['long-task-mid', 'mid'],
+      ['long-task-high', 'high'],
+    ] as const) {
+      const v = t[key]
+      if (typeof v === 'number' && Number.isFinite(v) && v > 0) {
+        list.push({ name: tier, value: v, unit: 'count' })
+      }
+    }
+  }
+}
+
 /** 性能上报（Record<name, value|{value,score}|结构化对象>）→ perf 事件 */
 export function toPerfEvent(metrics: Record<string, unknown>): PerfEvent | null {
   const list: PerfMetric[] = []
   for (const [name, raw] of Object.entries(metrics)) {
     const m = toPerfMetric(name, raw)
     if (m) list.push(m)
+    appendSplitRows(list, name, raw)
   }
   return list.length > 0 ? { kind: 'perf', metrics: list } : null
 }

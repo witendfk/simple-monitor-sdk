@@ -16,7 +16,7 @@ import { createLongTaskAccumulator } from '../lib/longTaskAccumulator'
 export const initLongTask = (
   store: MetricsStore,
   report: IReportHandler,
-  immediately = true
+  _immediately = true
 ): void => {
   if (!isPerformanceObserverSupported()) return
   if (!PerformanceObserver.supportedEntryTypes?.includes('longtask')) return
@@ -45,11 +45,14 @@ export const initLongTask = (
       detail: {
         totalDuration: Math.round(acc.state.totalDuration),
         worst: Math.round(acc.state.worst),
+        // 三档计数（50-100 / 100-200 / ≥200ms）——core 拆行成长任务分档独立指标（性能页分布卡）
+        tiers: acc.state.tiers,
         top: acc.state.top,
       },
     } as unknown as IMetrics
     store.set(metricsName.LONG_TASK, metrics)
-    if (immediately) report(metrics)
+    // 长任务在 hidden 定稿——终值必报（原 if(immediately) 门控使默认形态永不上报）
+    report(metrics)
   }
 
   onHidden(stopListening, true)

@@ -4,7 +4,13 @@
  */
 import { Injectable } from '@nestjs/common'
 import type { NormalizedEvent } from '../ingest/normalize'
-import type { ErrorGroup, IEventStorage, OverviewStats, PerfQuantiles } from './event-storage'
+import type {
+  ErrorGroup,
+  IEventStorage,
+  OverviewStats,
+  PerfQuantiles,
+  PerfTrendPoint,
+} from './event-storage'
 import { behaviorDetailFields, type TrendBucket, type PagePerf } from './event-storage'
 
 const MAX_EVENTS = 50_000
@@ -130,6 +136,41 @@ export class MemoryStorage implements IEventStorage {
     }
   }
 
+  /** 指标小时趋势（S2）：内存现算小时桶分位 */
+  async performanceTrend(apikey: string, metric: string, hours: number): Promise<PerfTrendPoint[]> {
+    const since = Date.now() - hours * 3600_000
+    const values = this.events.filter(
+      (e) =>
+        e.kind === 'perf' && e.apikey === apikey && e.type === metric && e.ts.getTime() >= since
+    )
+    const buckets = new Map<string, number[]>()
+    for (const e of values) {
+      if (e.kind !== 'perf') continue
+      const hour = e.ts.toISOString().slice(0, 13) + ':00'
+      for (const m of e.perf ?? []) {
+        const list = buckets.get(hour) ?? []
+        list.push(m.value)
+        buckets.set(hour, list)
+      }
+    }
+    const percentile = (sorted: number[], p: number): number | null =>
+      sorted.length === 0
+        ? null
+        : sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * p))]
+    return [...buckets.entries()]
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([hour, list]) => {
+        const sorted = [...list].sort((a, b) => a - b)
+        return {
+          hour,
+          count: sorted.length,
+          p50: percentile(sorted, 0.5),
+          p75: percentile(sorted, 0.75),
+          p95: percentile(sorted, 0.95),
+        }
+      })
+  }
+
   /** 行为明细全量回放（规范形状经 behaviorDetailFields，与 CH 分表列同构） */
   async recentBehaviors(apikey: string, limit: number): Promise<Array<Record<string, unknown>>> {
     return this.events
@@ -192,6 +233,7 @@ export class MemoryStorage implements IEventStorage {
         clsP75: quantile(perMetric.get('cumulative-layout-shift') ?? [], 0.75),
         inpP75: quantile(perMetric.get('interaction-to-next-paint') ?? [], 0.75),
         fcpP75: quantile(perMetric.get('first-contentful-paint') ?? [], 0.75),
+        ttfbP75: quantile(perMetric.get('ttfb') ?? [], 0.75),
       }))
       .sort((a, b) => b.samples - a.samples)
   }

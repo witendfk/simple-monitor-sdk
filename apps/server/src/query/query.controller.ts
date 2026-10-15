@@ -112,6 +112,16 @@ export class QueryController {
     return { hours: clamp(Number(hours) || 24, 1, 168), buckets }
   }
 
+  /** GET /api/performance/trend?metric=largest-contentful-paint&hours=24 —— 指标小时趋势（S2） */
+  @Get('performance/trend')
+  performanceTrend(
+    @Req() req: AuthedRequest,
+    @Query('metric') metric = 'largest-contentful-paint',
+    @Query('hours') hours?: string
+  ) {
+    return this.storage.performanceTrend(req.apikey, metric, clamp(Number(hours) || 24, 1, 168))
+  }
+
   /** GET /api/performance/by-page —— 页面维度 Vitals 分位排行（P5b） */
   @Get('performance/by-page')
   performanceByPage(@Req() req: AuthedRequest, @Query('sinceMinutes') sinceMinutes?: string) {
