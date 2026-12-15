@@ -30,7 +30,6 @@ export enum EventTypes {
   DOM = 'dom',
   HISTORY = 'history',
   ERROR = 'error',
-  HASHCHANGE = 'hashchange',
   UNHANDLEDREJECTION = 'unhandledrejection',
   /** 资源加载错误独立事件通道（capture 阶段 error 事件分流） */
   RESOURCE_ERROR_EVENT = 'resourceError',
@@ -134,9 +133,6 @@ export enum BreadCrumbCategory {
   EXCEPTION = 'exception',
   LIFECYCLE = 'lifecycle',
 }
-
-export const ERROR_TYPE_RE =
-  /^(?:[Uu]ncaught (?:exception: )?)?(?:((?:Eval|Internal|Range|Reference|Syntax|Type|URI|)Error): )?(.*)$/
 
 const globalVar = {
   isLogAddBreadcrumb: true,

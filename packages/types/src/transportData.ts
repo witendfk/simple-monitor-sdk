@@ -6,7 +6,6 @@ import { InitOptions } from './options'
 // 权限信息
 export interface AuthInfo {
   apikey?: string
-  trackKey?: string
   sdkVersion: string
   sdkName: string
   trackerId: string
@@ -118,9 +117,7 @@ export interface ITransportData {
   configReportXhr: unknown
   configReportUrl: unknown
   configReportWxRequest: unknown
-  useImgUpload: boolean
   apikey: string
-  trackKey: string
   errorDsn: string
   trackDsn: string
 

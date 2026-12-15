@@ -17,6 +17,9 @@ type RequestIdleCallback = (cb: () => void, opts?: { timeout: number }) => void
  * 若业务 callback 内部用 fetch/XHR（异步请求），卸载时仍可能发不出去——
  * 卸载的可靠送达最终要靠 navigator.sendBeacon，但那需要采集引擎知道上报 URL，
  * 会打破「采集引擎不耦合网络」的契约，需另行决策。
+ *
+ * callback 抛错就地隔离：两条路径的调用方分别是页面离场监听器和浏览器的空闲回调，
+ * 逃逸出去就是宿主的 uncaught error。不静默——回调的 bug 要让人看见。
  */
 const createReporter =
   (
@@ -36,17 +39,25 @@ const createReporter =
 
     // 紧急上报 或 浏览器不支持 idle：同步回调，确保数据不丢
     if (urgent || !('requestIdleCallback' in window)) {
-      callback(reportData)
+      invokeCallback(callback, reportData)
       return
     }
 
     // 普通上报：空闲时回调，不阻塞主线程
     ;(window as unknown as { requestIdleCallback: RequestIdleCallback }).requestIdleCallback(
       () => {
-        callback(reportData)
+        invokeCallback(callback, reportData)
       },
       { timeout: 3000 }
     )
   }
+
+function invokeCallback(callback: (data: IReportData) => void, reportData: IReportData): void {
+  try {
+    callback(reportData)
+  } catch (error) {
+    console.error('[web-performance] reportCallback error:', error)
+  }
+}
 
 export default createReporter

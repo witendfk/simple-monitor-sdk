@@ -1,5 +1,5 @@
-import { describe, it, expect, beforeEach } from 'vitest'
-import { breadcrumb } from '@simple-monitor/core'
+import { describe, it, expect, beforeEach, vi } from 'vitest'
+import { breadcrumb, Breadcrumb, MonitorClient } from '@simple-monitor/core'
 import { BreadCrumbTypes } from '@simple-monitor/types'
 import type { BreadcrumbPushData } from '@simple-monitor/types'
 
@@ -68,5 +68,34 @@ describe('Breadcrumb', () => {
     ;(breadcrumb as { beforePushBreadcrumb: unknown }).beforePushBreadcrumb = () => null
     breadcrumb.push(crumb('a'))
     expect(breadcrumb.getStack().length).toBe(0)
+  })
+})
+
+describe('beforePushBreadcrumb 抛错隔离（C-10）', () => {
+  it('钩子抛错不逃逸到业务调用栈；错误事件照常进上报缓冲，抛错的那条面包屑丢弃', () => {
+    const client = new MonitorClient()
+    client.init({ dsn: 'http://localhost/report', apikey: 'k' })
+    client.breadcrumb.beforePushBreadcrumb = () => {
+      throw new Error('hook exploded')
+    }
+    const sendSpy = vi.spyOn(client.transport, 'send')
+
+    // 修复前：面包屑钩子的异常从 captureException 抛回业务，且排在后面的 send 永远走不到
+    expect(() => client.captureException(new Error('y'))).not.toThrow()
+    expect(sendSpy).toHaveBeenCalledTimes(1)
+    expect(client.breadcrumb.getStack()).toHaveLength(0)
+  })
+
+  it('钩子只对某一条抛错：只丢那一条，其余面包屑照常入栈', () => {
+    const bc = new Breadcrumb()
+    bc.beforePushBreadcrumb = (_bc: unknown, hint: BreadcrumbPushData) => {
+      if (hint.data === 'bad') throw new Error('x')
+      return hint
+    }
+
+    expect(() => bc.push(crumb('ok-1'))).not.toThrow()
+    expect(() => bc.push(crumb('bad'))).not.toThrow()
+    expect(() => bc.push(crumb('ok-2'))).not.toThrow()
+    expect(bc.getStack().map((b) => b.data)).toEqual(['ok-1', 'ok-2'])
   })
 })

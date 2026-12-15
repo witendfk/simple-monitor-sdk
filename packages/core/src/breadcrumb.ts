@@ -5,7 +5,7 @@ import {
   InitOptions,
   IBreadcrumb,
 } from '@simple-monitor/types'
-import { validateOption, getTimestamp, silentConsoleScope } from '@simple-monitor/utils'
+import { validateOption, getTimestamp, logger, silentConsoleScope } from '@simple-monitor/utils'
 import { LIMITS } from '@simple-monitor/protocol'
 
 /**
@@ -22,11 +22,20 @@ export class Breadcrumb implements IBreadcrumb {
 
   push(data: BreadcrumbPushData): void {
     if (typeof this.beforePushBreadcrumb === 'function') {
-      let result: BreadcrumbPushData | null = null
       const beforePushBreadcrumb = this.beforePushBreadcrumb
-      silentConsoleScope(() => {
-        result = beforePushBreadcrumb(this, data)
-      })
+      let result: BreadcrumbPushData | null = null
+      try {
+        silentConsoleScope(() => {
+          result = beforePushBreadcrumb(this, data)
+        })
+      } catch (error) {
+        // 用户钩子抛错：这条面包屑丢弃，异常不逃逸。push 的调用方是各采集 handler，逃逸会以
+        // uncaught error 打进宿主；手动 capture 里排在后面的 send 也永远走不到，错误事件跟着丢。
+        // 与 beforeSend / beforeDataReport 同一立场——钩子没批准的数据不放行：钩子常被用来
+        // 做自定义脱敏，失败时推入原始面包屑比丢一条更糟
+        logger.error('beforePushBreadcrumb hook error:', error)
+        return
+      }
       if (!result) return
       this.immediatePush(result)
       return

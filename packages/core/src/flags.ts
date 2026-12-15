@@ -30,7 +30,6 @@ export class SilentFlags {
     this.set(EventTypes.HISTORY, !!options.silentHistory)
     this.set(EventTypes.ERROR, !!options.silentError)
     this.set(EventTypes.RESOURCE_ERROR_EVENT, !!options.silentResource)
-    this.set(EventTypes.HASHCHANGE, !!options.silentHashchange)
     this.set(EventTypes.UNHANDLEDREJECTION, !!options.silentUnhandledrejection)
     this.set(EventTypes.VUE, !!options.silentVue)
     // wx（预留，采集包未实装）

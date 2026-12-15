@@ -4,6 +4,7 @@ import createReporter from '../../packages/web-performance/src/lib/createReporte
 describe('createReporter（普通/紧急上报分流）', () => {
   afterEach(() => {
     vi.unstubAllGlobals()
+    vi.restoreAllMocks()
   })
 
   it('urgent=true：同步调 callback，不走 idle', () => {
@@ -54,5 +55,33 @@ describe('createReporter（普通/紧急上报分流）', () => {
     reporter({ name: 'x', value: 1 })
 
     expect(cb).toHaveBeenCalledTimes(1)
+  })
+
+  it('C-13 紧急路径：callback 抛错不逃逸（调用方通常是 pagehide 监听器，逃逸即宿主 uncaught error）', () => {
+    vi.stubGlobal('window', { requestIdleCallback: vi.fn() })
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    const cb = vi.fn(() => {
+      throw new Error('callback exploded')
+    })
+    const reporter = createReporter('s1', 'app1', 'v1', cb)
+
+    expect(() => reporter({ name: 'x', value: 1 }, true)).not.toThrow()
+    // 不是静默吞掉：业务回调的 bug 要让人看见
+    expect(errorSpy).toHaveBeenCalledTimes(1)
+  })
+
+  it('C-13 空闲路径：callback 抛错不逃逸成 uncaught error', () => {
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    const idle = vi.fn()
+    vi.stubGlobal('window', { requestIdleCallback: idle })
+    const cb = vi.fn(() => {
+      throw new Error('callback exploded')
+    })
+    const reporter = createReporter('s1', 'app1', 'v1', cb)
+
+    reporter({ name: 'x', value: 1 })
+    const idleCallback = idle.mock.calls[0][0] as () => void
+    expect(() => idleCallback()).not.toThrow()
+    expect(errorSpy).toHaveBeenCalledTimes(1)
   })
 })

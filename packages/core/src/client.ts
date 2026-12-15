@@ -25,6 +25,7 @@ import {
   type CaptureHint,
 } from './external'
 import { logger, setPrivacyMaskEnabled } from '@simple-monitor/utils'
+import { SDK_NAME, SDK_VERSION } from '@simple-monitor/shared'
 
 export class MonitorClient {
   /** 事件总线：采集器 trigger，处理器 subscribe */
@@ -69,13 +70,15 @@ export class MonitorClient {
     })
     this.behavior = new BehaviorTracker({
       isConsentGranted: () => !this.options.requireConsent || this.consentGranted,
+      isDisabled: () => this.options.disabled,
       getDsn: () => this.transport.trackDsn,
       getContext: () => ({
         apiKey: this.transport.apikey,
         release: this.transport.release,
         env: this.transport.env,
-        sdkName: 'simple-monitor',
-        sdkVersion: '0.1.0',
+        // 与错误/性能信封同源：两条通道报的 SDK 名称与版本必须一致，否则按版本做的发版回归分析失真
+        sdkName: SDK_NAME,
+        sdkVersion: SDK_VERSION,
         sessionId: this.session.getSessionId(),
         trackerId: this.session.getTrackerId(),
         page: typeof location !== 'undefined' ? location.pathname : '',

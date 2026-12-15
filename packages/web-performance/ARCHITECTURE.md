@@ -249,6 +249,8 @@ new WebVitals({
 
 > 脱离 core 独立使用时，reportCallback 在卸载时机务必用 `navigator.sendBeacon`，否则 unload 数据丢失。
 
+reportCallback 抛错时两条路径（urgent 同步、rIC 空闲）都就地隔离并 `console.error`：它们的调用方分别是页面离场监听器和浏览器的空闲回调，异常逃逸出去就是宿主的 uncaught error。
+
 ---
 
 ## 8. 关键设计决策与已知边界

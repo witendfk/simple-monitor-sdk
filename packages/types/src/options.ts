@@ -8,8 +8,6 @@ export interface InitOptions
   dsn?: string
   disabled?: boolean
   apikey?: string
-  useImgUpload?: boolean
-  trackKey?: string
   debug?: boolean
   enableTraceId?: boolean
   includeHttpUrlTraceIdRegExp?: RegExp
@@ -100,16 +98,13 @@ export interface SilentEventTypes {
   /** 资源加载错误独立开关（旧版被 silentError 连带静默且无法单独控制） */
   silentResource?: boolean
   silentUnhandledrejection?: boolean
-  silentHashchange?: boolean
   silentVue?: boolean
 }
 
 export interface WxSilentEventTypes {
   silentWxOnError?: boolean
-  silentWxOnUnhandledRejection?: boolean
   silentWxOnPageNotFound?: boolean
   silentWxOnShareAppMessage?: boolean
-  silentMiniRoute?: boolean
 }
 
 export type IWxPageInstance = WechatMiniprogram.Page.Instance<WechatMiniprogram.IAnyObject>

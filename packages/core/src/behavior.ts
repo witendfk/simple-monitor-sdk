@@ -27,6 +27,8 @@ export interface BehaviorTrackerDeps {
   readonly getApiSampleRate: () => number
   /** consent 是否已授予（未提供视为恒授予；S1） */
   readonly isConsentGranted?: () => boolean
+  /** 全局停用开关（options.disabled）：true 时行为域与 API 明细都不入队；未提供视为未停用 */
+  readonly isDisabled?: () => boolean
   /** 全局属性取值器（setTag → track 事件级 tags，分析维度用） */
   readonly getTags?: () => Record<string, string>
 }
@@ -35,24 +37,44 @@ function roll(rate: number): boolean {
   return Math.random() < rate
 }
 
+/**
+ * props 入缓冲前的归一：
+ *  - 逐属性读取隔离——带抛错 getter 的属性跳过、其余照常。props 是业务对象，读属性就是在跑
+ *    业务的 getter，异常不能从 track() 抛回业务调用栈；
+ *  - 缓冲里存 JSON 归一后的快照（体积校验那次 stringify 的结果 parse 回来）：getter 只在这里
+ *    求值一次，业务之后改对象不影响已入队的事件，体积上限按 wire 形态计量，Date 等也已是 JSON 形态；
+ *  - 键名枚举或序列化本身抛错（Proxy 陷阱、嵌套对象里的抛错 getter、循环引用）：整个 props 丢弃。
+ *    键级细截复杂度高于收益，宁可整弃不造假数据。
+ */
 function sanitizeProps(
   props: Record<string, unknown> | undefined
 ): Record<string, unknown> | undefined {
   if (!props || typeof props !== 'object') return undefined
-  const keys = Object.keys(props).slice(0, LIMITS.trackPropsKeys)
-  const out: Record<string, unknown> = {}
-  for (const k of keys) out[k] = props[k]
+  let keys: string[]
   try {
-    const json = JSON.stringify(out)
-    if (json.length > LIMITS.trackPropsBytes) {
-      // 序列化超限：丢弃 props（键级细截复杂度高于收益，宁可整弃不造假数据）
-      return undefined
-    }
-    void json
+    keys = Object.keys(props).slice(0, LIMITS.trackPropsKeys)
   } catch {
     return undefined
   }
-  return out
+  const out: Record<string, unknown> = {}
+  for (const k of keys) {
+    try {
+      out[k] = props[k]
+    } catch {
+      /* 抛错 getter 的属性：跳过 */
+    }
+  }
+  try {
+    const json = JSON.stringify(out)
+    if (json.length > LIMITS.trackPropsBytes) return undefined
+    const plain: unknown = JSON.parse(json)
+    // props 里的 toJSON 之类的键会让 stringify 的结果不是对象——协议要求 props 是对象，不是就丢弃
+    return plain && typeof plain === 'object' && !Array.isArray(plain)
+      ? (plain as Record<string, unknown>)
+      : undefined
+  } catch {
+    return undefined
+  }
 }
 
 export class BehaviorTracker {
@@ -85,9 +107,11 @@ export class BehaviorTracker {
     }
   }
 
-  /** 入队一条 behavior 事件（按域采样 + 防风暴 + LIMITS 对齐） */
+  /** 入队一条 behavior 事件（disabled / consent 门控 + 按域采样 + 防风暴 + LIMITS 对齐） */
   sendBehavior(behavior: BehaviorPayload): void {
-    if (this.destroyed) return
+    // disabled 是全局停用开关：错误/性能通道在 send 入口拦，行为域在这里拦。
+    // 以前只有错误通道消费它，disabled: true 下 PV / track 照常入队、照常发送
+    if (this.destroyed || this.deps.isDisabled?.()) return
     // consent 门控（S1）：未授予前行为域不发送
     if (this.deps.isConsentGranted && !this.deps.isConsentGranted()) {
       logger.debug(
@@ -112,7 +136,7 @@ export class BehaviorTracker {
 
   /** 入队一条成功请求明细（独立采样，默认 0.1） */
   sendApi(api: ApiPayload): void {
-    if (this.destroyed) return
+    if (this.destroyed || this.deps.isDisabled?.()) return
     // consent 门控（S1）：未授予前成功 API 明细不发送
     if (this.deps.isConsentGranted && !this.deps.isConsentGranted()) {
       logger.debug(`[consent] 未授予，拦截 api 明细: ${api.method} ${api.url}`)

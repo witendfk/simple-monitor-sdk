@@ -52,6 +52,26 @@ describe('行为埋点显式化（默认关闭）', () => {
     expect(client.behavior.pendingCount).toBe(2) // 新 URL → 手动 PV 入队
   })
 
+  it('C-20 disabled 对行为域同样生效：自动 PV 与 track() 都不入队', () => {
+    // 独立 client：默认实例已被前面的用例 init 过，再 init 是幂等 no-op，disabled 会绑不上
+    const client = new MonitorClient()
+    client.init({ ...baseOptions, disabled: true, behavior: { pageView: true } } as never)
+    setupReplace(client)
+    client.track('x')
+
+    // 修复前：disabled 只在错误/性能通道消费，首屏 PV 与 track 事件照常入队
+    expect(client.behavior.pendingCount).toBe(0)
+  })
+
+  it('C-20 对照：同样的配置不带 disabled，首屏 PV 与 track 事件照常入队（上一条不是空过）', () => {
+    const client = new MonitorClient()
+    client.init({ ...baseOptions, behavior: { pageView: true } } as never)
+    setupReplace(client)
+    client.track('x')
+
+    expect(client.behavior.pendingCount).toBeGreaterThan(0)
+  })
+
   it('全局属性：setTag 后 track 事件自动快照 tags（事件级维度）', () => {
     const client = new MonitorClient()
     client.init({ ...baseOptions, trackSampleRate: 1 } as never)

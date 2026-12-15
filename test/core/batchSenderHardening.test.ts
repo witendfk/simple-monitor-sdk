@@ -111,6 +111,73 @@ describe('P1-1：flush 后重挂定时器（多 dsn 组不滞留）', () => {
   })
 })
 
+describe('C-22：在途期间同组事件保留触发源', () => {
+  beforeEach(() => {
+    vi.useFakeTimers()
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+    vi.restoreAllMocks()
+    delete (globalThis as any).fetch
+  })
+
+  /** 首个请求挂起，直到调用 release() */
+  function makeHeldSender() {
+    let release!: () => void
+    const fetchMock = vi.fn(
+      () =>
+        new Promise<Response>((resolve) => {
+          release = () => resolve(new Response(null, { status: 200 }))
+        })
+    )
+    ;(globalThis as any).fetch = fetchMock
+    const sender = new BatchSender({
+      buildEnvelope: (payloads) => ({ dsn: payloads[0].dsn, envelope: envelopeFixture(1) }),
+    })
+    return { sender, fetchMock, release: () => release() }
+  }
+
+  it('在途超过 flush 间隔、期间攒满 12 条：定时器被在途期间的 no-op 消耗掉，在途结束后满 10 条立即发出第二批', async () => {
+    const { sender, fetchMock, release } = makeHeldSender()
+    for (let i = 0; i < 10; i++) sender.add('http://a/report', { i }) // 满 10 条立即 flush，请求挂起
+    await vi.advanceTimersByTimeAsync(0)
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+
+    // 在途期间再来 12 条：跨过 10 条阈值触发的 flush 是 no-op，定时器也在在途期间到期并被消耗
+    for (let i = 10; i < 22; i++) sender.add('http://a/report', { i })
+    await vi.advanceTimersByTimeAsync(FLUSH_INTERVAL_MS)
+    expect(fetchMock).toHaveBeenCalledTimes(1) // 同组在途：不并发重发
+    expect(sender.bufferedCount).toBe(12)
+
+    release()
+    await vi.advanceTimersByTimeAsync(0)
+    // 修复前：在途结束后没人补触发源，这 12 条一直滞留到下一条事件到来或页面离场。
+    // 修复后：定量触发条件仍成立，不必再等一个定时周期（突发流量下等不起——100 条缓冲会丢最老）
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    expect(sender.bufferedCount).toBe(0)
+  })
+
+  it('在途超过 flush 间隔、期间只来 3 条：在途结束后重挂定时器，事件不滞留', async () => {
+    const { sender, fetchMock, release } = makeHeldSender()
+    for (let i = 0; i < 10; i++) sender.add('http://a/report', { i })
+    await vi.advanceTimersByTimeAsync(0)
+    for (let i = 10; i < 13; i++) sender.add('http://a/report', { i }) // 在途期间再来 3 条，走定时器
+
+    await vi.advanceTimersByTimeAsync(FLUSH_INTERVAL_MS) // 定时器到期，请求仍挂起：这次 flush 是 no-op
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(sender.bufferedCount).toBe(3)
+
+    release()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(fetchMock).toHaveBeenCalledTimes(1) // 不足 10 条：按定时器节奏发，不抢跑
+
+    // 修复前：定时器已被上面那次 no-op 消耗掉，在途结束后没人再挂——事件滞留
+    await vi.advanceTimersByTimeAsync(FLUSH_INTERVAL_MS)
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    expect(sender.bufferedCount).toBe(0)
+  })
+})
+
 describe('P1-3：keepalive 尺寸守卫', () => {
   beforeEach(() => {
     vi.useFakeTimers()

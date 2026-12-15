@@ -39,7 +39,7 @@ init({
 - **防自循环**：SDK 自身的 `/report` 被 `isSdkTransportUrl` 拦截
 - **flag 幂等**：重复 init 不重复打补丁
 - **钩子 try-catch**：单点失败不阻断主链路
-- **silentXxx 开关**：`silentError` / `silentXhr` / `silentFetch` / `silentConsole` / `silentDom` / `silentHistory` / `silentUnhandledrejection` / `silentHashchange`
+- **silentXxx 开关**：`silentError` / `silentXhr` / `silentFetch` / `silentConsole` / `silentDom` / `silentHistory` / `silentUnhandledrejection`
 
 ## API
 

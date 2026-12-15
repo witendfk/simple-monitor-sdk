@@ -1,6 +1,6 @@
 # @simple-monitor/core
 
-Simple Monitor SDK 的核心引擎，框架无关。负责配置绑定、用户行为栈、错误去重（errorId）、数据转换、事件总线与可靠传输（BatchSender 批量信封：gzip + 退避重试 + IndexedDB 离线重放；离场期 sendBeacon；imgRequest / wx.request 为遗留降级通道）。被 `browser` / `vue` / `react` / `web` 等平台包依赖，业务方通常不直接使用本包。
+Simple Monitor SDK 的核心引擎，框架无关。负责配置绑定、用户行为栈、错误去重（errorId）、数据转换、事件总线与可靠传输（BatchSender 批量信封：gzip + 退避重试 + IndexedDB 离线重放；离场期 sendBeacon；wx.request 为小程序环境的逐条通道）。被 `browser` / `vue` / `react` / `web` 等平台包依赖，业务方通常不直接使用本包。
 
 ## 安装
 
@@ -41,12 +41,12 @@ try {
 
 - `transportData` — `TransportData` 单例，对外暴露：
   - `send(data)` — 核心上报入口。组装协议 v1 信封 → errorId 去重 → 默认进 BatchSender（批量 / gzip / 退避 / IndexedDB 兜底）；离场期自动切 sendBeacon。
-  - `bindOptions(options)` — 绑定 dsn / apikey / trackDsn / trackKey / useImgUpload 及各 hook。
+  - `bindOptions(options)` — 绑定 dsn / apikey / trackDsn / release / env 及各 hook。
   - `isSdkTransportUrl(targetUrl)` — 判断某 URL 是否为 SDK 自身上报地址（避免监听到自己的请求）。
-  - `getAuthInfo()` / `getApikey()` / `getTrackKey()` / `getTrackerId()` — 读取认证信息。
+  - `getAuthInfo()` / `getTrackerId()` — 读取认证信息。
   - `getTransportData(data)` — 组装完整的 `TransportDataType` 信封。
   - `getDeviceInfo()` — 设备信息。
-  - 字段：`queue` / `errorDsn` / `trackDsn` / `apikey` / `trackKey` / `useImgUpload` 及各 hook（`beforeDataReport` / `configReportXhr` / `configReportUrl` / `configReportWxRequest` / `backTrackerId`）。
+  - 字段：`queue` / `errorDsn` / `trackDsn` / `apikey` 及各 hook（`beforeDataReport` / `configReportXhr` / `configReportUrl` / `configReportWxRequest` / `backTrackerId`）。
 - `TransportData` — 类本身（一般用 `transportData` 单例即可）。
 
 ### 用户行为栈（`breadcrumb`）

@@ -4,7 +4,7 @@
  * send() 语义不变：去重（errorId）→ beforeDataReport 钩子 → 按 dsn 路由。
  * 通道层升级（ADR：批量信封取代逐条请求）：
  *  - 浏览器环境默认走 BatchSender（批量 + gzip + 重试 + IndexedDB 离线兜底）；
- *  - useImgUpload / 小程序环境保留旧通道（imgRequest / wxPost 逐条）；
+ *  - 小程序环境保留旧通道（wxPost 逐条）；
  *  - beaconPost / xhrPost 保留为独立方法（离场同步通道 + 降级路径）。
  */
 
@@ -66,9 +66,7 @@ export class TransportData implements ITransportData {
   configReportXhr: InitOptions['configReportXhr']
   configReportUrl: InitOptions['configReportUrl']
   configReportWxRequest: InitOptions['configReportWxRequest']
-  useImgUpload: boolean
   apikey: string
-  trackKey: string
   errorDsn: string
   trackDsn: string
   /** 发版标识（发版关联分析的核心维度） */
@@ -103,9 +101,7 @@ export class TransportData implements ITransportData {
     this.configReportXhr = undefined
     this.configReportUrl = undefined
     this.configReportWxRequest = undefined
-    this.useImgUpload = false
     this.apikey = ''
-    this.trackKey = ''
     this.errorDsn = ''
     this.trackDsn = ''
     this.sender = new BatchSender({
@@ -170,8 +166,6 @@ export class TransportData implements ITransportData {
       dsn,
       trackDsn,
       apikey,
-      trackKey,
-      useImgUpload,
       beforeDataReport,
       configReportXhr,
       configReportUrl,
@@ -190,9 +184,6 @@ export class TransportData implements ITransportData {
       this.trackDsn = this.errorDsn
     }
     if (validateOption(apikey, 'apikey', 'string')) this.apikey = apikey ?? ''
-    if (validateOption(trackKey, 'trackKey', 'string')) this.trackKey = trackKey ?? ''
-    if (validateOption(useImgUpload, 'useImgUpload', 'boolean'))
-      this.useImgUpload = useImgUpload ?? false
     if (validateOption(beforeDataReport, 'beforeDataReport', 'function'))
       this.beforeDataReport = beforeDataReport
     if (validateOption(configReportXhr, 'configReportXhr', 'function'))
@@ -240,7 +231,6 @@ export class TransportData implements ITransportData {
       sdkName: SDK_NAME,
     }
     this.apikey && (result.apikey = this.apikey)
-    this.trackKey && (result.trackKey = this.trackKey)
     this.release && (result.release = this.release)
     this.env && (result.env = this.env)
     return result
@@ -344,28 +334,6 @@ export class TransportData implements ITransportData {
         xhr.send(JSON.stringify(data))
       } catch (error) {
         logger.error('XHR report error:', error)
-      }
-    }
-    this.queue.addFn(requestFun)
-  }
-
-  /**
-   * 使用 Image 方式上报数据（智能 URL 拼接）
-   */
-  imgRequest(data: TransportDataType, url: string): void {
-    const requestFun = (): void => {
-      const ImgConstructor = _global.Image
-      if (!ImgConstructor) {
-        logger.error('Image is not supported')
-        return
-      }
-
-      try {
-        const img = new ImgConstructor()
-        const spliceStr = url.indexOf('?') === -1 ? '?' : '&'
-        img.src = `${url}${spliceStr}data=${encodeURIComponent(JSON.stringify(data))}`
-      } catch (error) {
-        logger.error('imgRequest error:', error)
       }
     }
     this.queue.addFn(requestFun)
@@ -536,9 +504,8 @@ export class TransportData implements ITransportData {
 
     // 根据环境选择上报方式
     if (isBrowserEnv) {
-      // 图片通道（旧配置）保持逐条
-      if (this.useImgUpload) return this.imgRequest(result, dsn)
-      // M2：批量信封通道（BatchSender 内部处理 active/leaving 状态与降级）
+      // 批量信封通道（BatchSender 内部处理 active/leaving 状态与降级）。
+      // 旧的图片通道已移除：它把未经出口脱敏的旧格式数据拼进 URL，服务端也只收 v1 信封
       this.sender.add(dsn, result.data)
       return
     }

@@ -470,20 +470,24 @@ describe('P7 协议契约', () => {
   - 修复：`input instanceof Request && init?.headers == null` 时回落 `input.headers`。
   - 验收（P4）：打开两个追踪开关后 `window.fetch(new Request(url, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer t' } }))`，原生 fetch 收到的 `headers` 同时含 `traceparent`、`content-type`、`authorization`；init 与 Request 都带头时 init 优先。
   - 结果（2026-12-15）：验收全绿（修复前实测 `content-type` 为 null）。`fetchPatch.test.ts` 4 条：Request 自带的头保留、init 与 Request 都带时以 init 为准、没开注入时 init 原样透传、不改动业务传入的 init 对象。修复比清单写的宽一点：请求头来源按 fetch 规范取——`init.headers != null` 就用它，否则取 `Request.headers`，不做 `instanceof Request` 判断（跨 realm 的 Request 过不了 instanceof）。
-- [ ] **C-10 `beforePushBreadcrumb` 抛错穿透到宿主**（实测）
+- [x] **C-10 `beforePushBreadcrumb` 抛错穿透到宿主**（实测）
   - 位置：`packages/core/src/breadcrumb.ts:23-35`
   - 验收（P3）：`client.breadcrumb.beforePushBreadcrumb = () => { throw new Error('x') }` 后，`client.captureException(new Error('y'))` 不抛，且 `transport.send` 被调用。
-- [ ] **C-11 `track()` 的 props 带抛错 getter**（实测）
+  - 结果（2026-12-15）：验收全绿（修复前实测异常从 `captureException` 抛回业务调用栈；`sendManual` 是先推面包屑再 send，异常在前一步抛出，排在后面的 send 走不到，要上报的错误跟着丢）。钩子抛错就地隔离并记 `logger.error`，那条面包屑丢弃。选丢弃而不是推入原始面包屑：与 `beforeSend` / `beforeDataReport` / `configReportUrl` 抛错即中止是同一立场，钩子常被用来做自定义脱敏，失败时放行原始数据比丢一条面包屑更糟。钩子只对某一条抛错时，其余面包屑不受影响。
+- [x] **C-11 `track()` 的 props 带抛错 getter**（实测）
   - 位置：`packages/core/src/behavior.ts:44`
   - 验收（P3）：`client.track('x', props)` 不抛。带抛错 getter 的属性跳过、其余照常，或整个 props 丢弃，二选一写进注释。
+  - 结果（2026-12-15）：验收全绿（修复前实测异常从 `track()` 抛回业务）。选的是「带抛错 getter 的属性跳过、其余照常」——整弃会连带丢掉无辜字段；键名枚举自身抛错（Proxy `ownKeys` 陷阱）时整个 props 丢弃。嵌套对象里的抛错 getter 仍走原规则：序列化失败即整个 props 丢弃，事件本身不丢。
+  - 顺带做掉 C-12 留下的「入缓冲前 JSON 归一」：缓冲里存体积校验那次 `JSON.stringify` 的结果 `JSON.parse` 回来的快照。getter 只在 `track()` 的调用栈里求值一次；业务之后改对象不影响已入队的事件（原来缓冲里是引用，修复前实测 `track()` 之后 `push` 进数组的新元素也一起上报了）；体积上限按 wire 形态计量。归一结果不是对象时（props 里带了 `toJSON`）同样丢弃。
 - [x] **C-12 `maskDeep` 把非普通对象变成 `{}`**（对行）
   - 位置：`packages/utils/src/mask.ts:144-150`
   - 问题：Date、Map、Set、Error 的自有可枚举属性为空。`track('x', { d: new Date(0) })` 上报 `{"d":{}}`。
   - 验收（P3）：出站 `props.d === '1970-01-01T00:00:00.000Z'`。
   - 结果（2026-12-15）：验收全绿（`behaviorEnvelope.test.ts` 直接驱动出口函数）。utils 侧降级：Date → ISO 字符串、Error → `{ name, message, stack }`、Map/Set → 普通对象/数组（容量上限由后续遍历施加）、RegExp/URL → 字符串、其余（WeakMap、非法 Date、转换抛错）给 `'[unserializable]'`。core 侧 `sanitizeProps` 入缓冲前的 JSON 归一与 C-11 同一函数，放到第 5 组。
-- [ ] **C-13 独立形态 `reportCallback` 抛错未隔离**（对行）
+- [x] **C-13 独立形态 `reportCallback` 抛错未隔离**（对行）
   - 位置：`packages/web-performance/src/lib/createReporter.ts:39,44-49`
   - 验收：回调为 `vi.fn(() => { throw new Error('x') })`，`reporter(data, true)` 与空闲回调两条路径都不抛。
+  - 结果（2026-12-15）：验收全绿（修复前实测两条路径都把 `Error` 抛给调用方）。两条路径都走 `invokeCallback`，抛错就地隔离并 `console.error`——沿用该包对环境问题的日志惯例，不静默，回调的 bug 要让人看见。
 - [x] **C-14 过滤正则带 `/g` 时隔次失效**（实测：3 次漏 1 次）
   - 位置：`packages/browser/src/handleEvents.ts:142`
   - 修复：复用 `packages/core/src/transportData.ts:574-583` 的 `matchesPattern`。`core/src/options.ts:126` 的追踪正则同病。
@@ -509,26 +513,35 @@ describe('P7 协议契约', () => {
   - 位置：`packages/browser/src/behaviors.ts:31,84`
   - 注意：`packages/utils/src/mask.ts:62-68` 的 `stripUrlQuery` 先在 `#` 处截断，PV url 并入 hash 后出口要把路由部分留下来。
   - 验收（P6）：`pushState('#/a')` 再 `pushState('#/b')`，`pendingCount` 为 3（首屏加两次）。
-- [ ] **C-19 沙箱环境全量静默失败**（实测：事件连缓冲都没进，`send` 不报错）
+- [x] **C-19 沙箱环境全量静默失败**（实测：事件连缓冲都没进，`send` 不报错）
   - 位置：`packages/core/src/session.ts:27-34,40`
   - 修复：storage getter 的求值移进 try。
   - 验收（P3）：把 `window.localStorage`、`sessionStorage` 定义成抛 `SecurityError` 的 getter，`bufferedCount` 为 1，5 秒后 fetch 1 次，信封的 `session.sessionId` 非空。
-- [ ] **C-20 `disabled` 对行为域无效**（实测）
+  - 结果（2026-12-15）：验收全绿（修复前实测 `bufferedCount` 为 0）。`safeStorage` 改为接收存储名、在 try 里取属性，两个私有取值方法随之删除。失败点比清单暗示的更靠前：`send` 里的 `beforePost → getAuthInfo → getTrackerId` 就会取存储，异常被 `send` 消化成一条日志，事件根本到不了缓冲。存储可用时的持久化行为不变（回归用例）。
+- [x] **C-20 `disabled` 对行为域无效**（实测）
   - 位置：唯一消费点 `packages/core/src/transportData.ts:502`
   - 验收（P6）：`disabled: true` 加 `behavior: { pageView: true }`，再 `client.track('x')`，`pendingCount` 为 0。
+  - 结果（2026-12-15）：验收全绿（修复前实测 `pendingCount` 为 2：首屏 PV 加 track 事件）。`BehaviorTracker` 注入 `isDisabled`（未提供视为未停用，与 `isConsentGranted` 同一写法），`sendBehavior` / `sendApi` 入口拦截；自动 PV、曝光、停留、代码埋点、成功请求明细都经过这两个入口。重新启用后恢复入队；对照用例确认同样的配置不带 `disabled` 时事件照常入队。
+  - 写用例走过的弯路：浏览器层这条最初用了默认 client，而同文件前面的用例已经 `init` 过它——init 幂等，`disabled: true` 根本绑不上，那次红是假的。换独立 client 并临时去掉闸门复跑，才确认用例真的判别。
 - [x] **C-21 用户主动取消请求被记成错误**（对行）
   - 位置：`packages/browser/src/replace.ts:244-258`
   - 验收（P4）：原生 fetch 以 `AbortError` 拒绝，`transport.send` 0 次。
   - 结果（2026-12-15）：验收全绿（修复前实测上报 1 条 status=0 的错误）。按 `name === 'AbortError'` 判定，不用 instanceof（跨 realm 的 DOMException 过不了）；`AbortSignal.timeout` 触发的 `TimeoutError` 仍然上报，超时是真实失败。异常原样抛回业务。
   - 设计调整：取消的请求保留一条面包屑，`message` 是 `cancelled <url>`、Info 级，不上报、不计入 API 成功明细。排查时能看到「这个请求是被业务取消的，不是失败」；完全不留在面包屑里，就只能看到请求发出去后没有下文。
   - XHR 通道同改（清单没列，实测同一类问题）：`abort()` 打 `aborted` 标记（监听每个实例只挂一次，复用的实例上不累积）；`httpTransform` 先判 `aborted` 再做 status=0 的跨域/超时推断，否则一次主动取消会被写成「超时」或「跨域限制」。进行中的请求上直接 `open()`（等同 abort）同样记为取消，新请求不被误标。
-- [ ] **C-22 inFlight 期间同组事件失去定时触发源**（对行）
+- [x] **C-22 inFlight 期间同组事件失去定时触发源**（对行）
   - 位置：`packages/core/src/batchSender.ts:107-109,161`
   - 后果：延迟，不丢。
   - 验收（P2）：首批 flush 挂起时再 add 12 条，挂起请求返回后只靠定时器就发出第二批。
-- [ ] **C-23 死配置清理**（对行）
+  - 结果（2026-12-15）：验收绿，但**验收场景本身在修复前就是绿的**——在途期间的第一次 `add` 就会挂定时器，清单把触发源丢在哪一步写错了。真正丢触发源的是定时器在在途期间到期：那次 `flush` 是 no-op，定时器却被消耗掉，在途结束后没人再挂。用例改成「在途超过 5 秒」的形态后，修复前实测红（fetch 停在 1 次）。修法在 `flush` 的 `finally` 里：同组还有缓冲就补触发源——已满 10 条的立即发，不足的挂定时器。
+  - 为什么满 10 条不等定时器：定量触发的条件仍然成立。等定时器意味着每个批次最多隔一个定时周期（5 秒）才发，突发流量下期间缓冲撞上 100 条上限、丢最老；立即发是每个请求往返发一批。
+- [x] **C-23 死配置清理**（对行）
   - 清单：`useImgUpload`（`transportData.ts:366` 把未脱敏的旧格式数据放进 URL，服务端只收 v1 信封）、`trackKey`（`:243`，不上 wire）、`silentHashchange`（`flags.ts:33`）、`silentWxOnUnhandledRejection` 与 `silentMiniRoute`（`types/src/options.ts:109,112`）、`packages/shared/src/constants.ts` 的 11 个零引用常量。
   - 验收：删除后全仓零引用，typecheck 绿。
+  - 结果（2026-12-15）：验收全绿。清单列的全部删除，另外带走只有它们引用的三处：`imgRequest()` 方法、`AuthInfo.trackKey`、`EventTypes.HASHCHANGE`；`types` 里那份同样零引用的 `ERROR_TYPE_RE` 一并删除（CURRENT §4.2 记的是「两份正则双零引用」）。`shared` 只剩 `SDK_NAME` / `SDK_VERSION`；它的 README 原来还在描述 M1 已删的四个模块，重写为与现状一致，core README 里不存在的 `getApikey()` / `getTrackKey()` 一并去掉。
+  - 读码时发现并修掉（同属口径问题）：`SDK_VERSION` 是 `'0.0.1'`（注释写「构建时替换」，从没被替换），而 `client.ts` 给行为信封硬编码了 `'0.1.0'`——同一次会话里错误/性能信封报 0.0.1、行为信封报 0.1.0，按 SDK 版本做的发版回归分析会失真。现在两条通道都取 `shared` 常量，值修正为各包 `package.json` 的 `0.1.0`；用例锁住两条通道的 `auth.sdk` 相同。
+  - 没动：`types/eventTypes.ts` 的 `globalVar`（模块级开关，只有一处注释提到），不在清单内。
+  - 体积：`shared` 548 → 145 B、`types` 2124 → 2011 B，限值随之收紧（见 S-05）。
 
 ### 5.2 批 2：传输与生命周期
 
@@ -658,7 +671,9 @@ describe('P7 协议契约', () => {
   - 量纲没动（发布产物入口的 gzip 字节），所有历史数字仍可比。
   - 脚本有用例（`test/scripts/sizeCheck.test.ts`，15 条）：它进了 CI，自己的 bug 会拦住所有提交。写用例时抓到一个缺陷——`packages` 目录不存在时脚本直接抛 ENOENT。
   - 现行限值见 `scripts/size-budget.json`（合计 56860 B，12 入口）。未做的后续：core 是最大的包（22079 B），值得单独看一轮有没有可瘦的依赖或死代码——这是优化工作，不属于门禁本身。
-  - 第一次显式上调（批 1 第 4 组）：browser 实测 6878 → 7101 B（+223 B；取消留痕、fetch 请求头来源、抛出值规范化都是必要代码，可合并的重复已合并），限值 7024 → 7248，按脚本自己的余量规则算。其余条目没动：protocol（16 B）与 web（48 B）的限值比现行实测偏松，合计 64 B，拿到 Linux 上的实测值后再一并收紧。
+  - 第一次显式上调（批 1 第 4 组）：browser 实测 6878 → 7101 B（+223 B；取消留痕、fetch 请求头来源、抛出值规范化都是必要代码，可合并的重复已合并），限值 7024 → 7248，按脚本自己的余量规则算。
+  - 更正（批 1 第 5 组）：第 4 组曾在这里写「protocol（16 B）与 web（48 B）的限值比现行实测偏松，合计 64 B」，那是心算余量规则得出的错结论。用脚本的 `computeLimit` 复算，两条的现限值正是规则对当前实测给出的值，并没有偏松。限值该不该动，一律以 `computeLimit` 的输出为准。
+  - 随 C-23 收紧（批 1 第 5 组，只降不升）：`shared` 624 → 224（实测 145 B）、`types` 2192 → 2080（实测 2011 B）、`core` 22528 → 22496（实测 22043 B）。`web-performance` 实测涨 41 B（reportCallback 抛错隔离），仍在现限值内，限值不动。
 - [ ] **S-06 LICENSE 文件缺失**（对行）
   - 位置：`README.md:164` 链向不存在的 `LICENSE`。
   - 验收：仓库根有 MIT 的 `LICENSE`。
@@ -667,7 +682,7 @@ describe('P7 协议契约', () => {
 
 | 批次                | 条数 | 完成 |
 | ------------------- | ---- | ---- |
-| 批 1 正确性         | 23   | 14   |
+| 批 1 正确性         | 23   | 21   |
 | 批 2 传输与生命周期 | 7    | 0    |
 | 批 3 口径           | 7    | 0    |
 | 批 4 诊断力         | 9    | 0    |

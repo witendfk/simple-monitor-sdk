@@ -125,7 +125,7 @@ HTTP / 点击 / 路由 / console 自动入栈，随错误一起上报，便于�
 | `resourceTopN` | `number` | `10` | 慢资源 Top-N |
 | `maxBreadcrumbs` | `number` | — | 面包屑最大条数 |
 | `maxDuplicateCount` | `number` | `2` | 同错误去重阈值 |
-| `silentXxx` | `boolean` | — | 静默各类采集（`silentError`/`silentXhr`/`silentFetch`/`silentConsole`/`silentDom`/`silentHistory`/`silentUnhandledrejection`/`silentHashchange`/`silentVue`） |
+| `silentXxx` | `boolean` | — | 静默各类采集（`silentError`/`silentXhr`/`silentFetch`/`silentConsole`/`silentDom`/`silentHistory`/`silentUnhandledrejection`/`silentVue`） |
 | `disabled` | `boolean` | `false` | 完全关闭上报（采集器仍装载） |
 
 完整类型见 `@simple-monitor/types` 的 `InitOptions`。高级 hook（`beforeDataReport`/`configReportXhr`/`backTrackerId` 等）见各子包 README。

@@ -37,7 +37,7 @@ function format(data: ReportDataType) {
 - `BreadCrumbTypes` — 用户行为栈事件类型枚举（`Click` / `Xhr` / `Fetch` / `Route` / `Vue` / `React` / `Resource` 等）。
 - `BreadCrumbCategory` — 行为分类枚举（`http` / `user` / `debug` / `exception` / `lifecycle`）。
 - `WxAppEvents` / `WxPageEvents` / `WxRouterEvents` / `WxEvents` / `CompositeEvents` — 微信小程序原生事件枚举。
-- `ERROR_TYPE_RE` / `globalVar` — 错误信息解析正则与少量运行时开关。
+- `globalVar` — 少量模块级运行时开关。
 
 ### 等级（`Severity`）
 
@@ -59,7 +59,7 @@ function format(data: ReportDataType) {
 - `TrackReportData` — 埋点类上报数据结构（`actionType` / `trackId` / `durationTime` 等）。
 - `PerformanceReportData` — 性能类上报数据结构（`{ eventType: 'performance', metrics }`）。
 - `TransportDataType` — 最终上报信封（`authInfo` + `breadcrumb` + `data` + `deviceInfo`）。
-- `AuthInfo` — 上报认证信息（`apikey` / `trackKey` / `sdkVersion` / `sdkName` / `trackerId`）。
+- `AuthInfo` — 上报认证信息（`apikey` / `sdkVersion` / `sdkName` / `trackerId`）。
 - `isReportDataType(data)` — 类型守卫，判断是否为错误类上报数据。
 - `isPerformanceData(data)` — 类型守卫，判断是否为性能类上报数据。
 

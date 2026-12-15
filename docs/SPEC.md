@@ -46,7 +46,7 @@
 | API                                       | 语义                                                      | 状态 |
 | ----------------------------------------- | --------------------------------------------------------- | ---- |
 | `log()`                                   | 分级日志上报                                              | ✅   |
-| `track(name, props)` / `time(name)`       | 自定义事件 / 测速；duration 非有限数/负数/超 24h 静默丢弃 | ✅   |
+| `track(name, props)` / `time(name)`       | 自定义事件 / 测速；duration 非有限数/负数/超 24h 静默丢弃；props 入缓冲前做 JSON 归一（调用时刻的快照），带抛错 getter 的属性跳过 | ✅   |
 | `captureException` / `captureMessage`     | 手动异常上报                                              | 🚧   |
 | `setUser` / `setTag`                      | 全局属性附加                                              | 🚧   |
 | `ignoreErrors` / `allowUrls` / `denyUrls` | 标准错误过滤                                              | 🚧   |

@@ -105,6 +105,8 @@ export class BatchSender {
       logger.warn(`batchSender buffer overflow for ${dsn}, dropped oldest event`)
     }
     if (group.length >= MAX_BATCH_EVENTS) {
+      // 同组已有请求在途时这次 flush 是 no-op，也不挂定时器：在途期间积累的事件由 flush 的
+      // finally 在在途结束时补上触发源
       void this.flush(dsn)
       return
     }
@@ -178,6 +180,14 @@ export class BatchSender {
       this.deps.onSendResult?.(false, dsn, group.length)
     } finally {
       this.inFlight.delete(dsn)
+      // 在途期间积累的同组事件没有触发源：add 里满 10 条触发的 flush 是 no-op，定时器也可能在
+      // 在途期间到期、被那次 no-op 消耗掉。在途结束时补上——已满 10 条的立即发（定量触发不因
+      // 在途而作废；突发流量下再等一个定时周期，100 条缓冲会丢最老），不足的挂定时器
+      const pending = this.groups.get(dsn)
+      if (pending && pending.length > 0) {
+        if (pending.length >= MAX_BATCH_EVENTS) void this.flush(dsn)
+        else this.scheduleTimer()
+      }
     }
   }
 
