@@ -33,8 +33,8 @@
 | JS / Promise 错误 | `window.onerror` + `unhandledrejection`；silent 检查 → transform 规范化 → 进面包屑 → 条件发送                                                        | ✅                                 |
 | 资源错误          | img/script/link `error`；`resourceKind` 拆分 script/image/css/media/other（localName 映射）；`silentResource` 独立开关                               | ✅                                 |
 | HTTP 异常         | 4xx/5xx/status 0 走 `FETCH_ERROR`；2xx 与业务主动取消（面包屑记 `cancelled`，Info 级）只进面包屑；`filterXhrUrlRegExp` 命中完全不监控                                                               | ✅                                 |
-| 白屏              | load 后 16 点视口采样（elementsFromPoint），命中全空判定白屏 → 独立错误事件                                                                          | ✅                                 |
-| PV                | **默认关闭**：init `behavior.pageView` 显式开启自动采集（首次加载 + 路由变更，同 URL 去重，首 PV 带 `referrerHost`+UTM），或 `trackPageView({attribution})` 显式调用（上报时机接入方掌握）      | ✅                                 |
+| 白屏              | load 后 2 秒 16 点视口采样（elementsFromPoint），命中全空判定白屏 → 独立错误事件；init 晚于 load 时从 init 起算                                                                          | ✅                                 |
+| PV                | **默认关闭**：init `behavior.pageView` 显式开启自动采集（首次加载 + 路由变更，同 URL 去重，首 PV 带 `referrerHost`+UTM），或 `trackPageView({attribution})` 显式调用（上报时机接入方掌握）；hash 路由（`#/…`）计入页面身份，页内锚点不算      | ✅                                 |
 | 停留时长          | `PAGE_DWELL`：visibilitychange 累计可见段 + 离场期 flush；hidden 期 pagehide 不计后台时间                                                            | ✅（含行为通道离场发送，2026-10-10） |
 | 曝光              | IntersectionObserver + 停留 ≥500ms 才有效；同 selector 1s 节流；每 view 去重                                                                         | ✅                                 |
 | 声明式埋点        | `data-track`（click + form submit capture 委托）、`data-expose`（曝光）                                                                              | ✅                                 |
@@ -109,7 +109,7 @@ zod schema 为单一事实来源，TS 类型由 zod 推导；SDK 发送端（生
 
 1. **指纹分工**：SDK errorId = message 级 hash（流量去重，`maxDuplicateCount` 兜底）；服务端 fingerprint = (type + message + 堆栈首帧 url:line:col) hash。流量侧粗、分析侧细。
 2. **采样**：错误 100% 不采样；perf 按 `sampleRate`、行为按 `trackSampleRate`、成功请求按 `apiSampleRate`（默认 0.1）在采集层过滤（省流量也省内存）。
-3. **隐私目标**：默认脱敏（手机号/身份证/卡号/凭证/JWT → `[phone]` 等分类替换）+ 全字段截断；错误/性能与行为/API 信封均在出口兜底，服务端独立二次脱敏；`enablePrivacyMask` 默认开。出口兜底（`maskDeep`：标识键保留、凭证键下字符串/数值/数组整值遮蔽、时间戳区间的数值保留、先 mask 后截断、幂等）与 ingest 二次脱敏已落地（2026-10-10，PV/成功 API URL 剥 query）；声明式属性出口脱敏 + 采集端 LIMITS（键数/序列化体积）均已对齐。2026-12-15 口径修正：凭证键按「键名以凭证片段结尾」匹配（`apikey`、`access_token`、`session`、`cookie`、驼峰复合键均命中），文本侧支持 JSON 引号形态（`"password":"x"`），`@ : = % ! ,` 不再截断凭证值，Date/Map/Set/Error 出口降级为可读形态（[SDK-BEST-PRACTICE](./tasks/SDK-BEST-PRACTICE.md) C-01/02/03/12）。
+3. **隐私目标**：默认脱敏（手机号/身份证/卡号/凭证/JWT → `[phone]` 等分类替换）+ 全字段截断；错误/性能与行为/API 信封均在出口兜底，服务端独立二次脱敏；`enablePrivacyMask` 默认开。出口兜底（`maskDeep`：标识键保留、凭证键下字符串/数值/数组整值遮蔽、时间戳区间的数值保留、先 mask 后截断、幂等）与 ingest 二次脱敏已落地（2026-10-10，PV/成功 API URL 剥 query）；声明式属性出口脱敏 + 采集端 LIMITS（键数/序列化体积）均已对齐。2026-12-15 口径修正：凭证键按「键名以凭证片段结尾」匹配（`apikey`、`access_token`、`session`、`cookie`、驼峰复合键均命中），文本侧支持 JSON 引号形态（`"password":"x"`），`@ : = % ! ,` 不再截断凭证值，Date/Map/Set/Error 出口降级为可读形态（[SDK-BEST-PRACTICE](./tasks/SDK-BEST-PRACTICE.md) C-01/02/03/12）。同日 PV url 的出口策略改为保留 hash 路由（`/app#/list` 是 SPA 的页面身份），剥掉路径 query 与路由自己的 query，页内锚点不保留；服务端 ingest 同一策略（C-18）。
 
 ### 3.5 版本演进纪律
 

@@ -10,6 +10,7 @@
  */
 import type { MonitorClient } from '@simple-monitor/core'
 import { getDefaultMonitorClient } from '@simple-monitor/core'
+import { isHashRoute } from '@simple-monitor/utils'
 
 /** 曝光停留定时器的元素挂载标记 */
 interface ExposeElement extends HTMLElement {
@@ -28,7 +29,11 @@ let initialized = false
 
 function pageUrl(): string {
   try {
-    return `${location.pathname}${location.search}`
+    // hash 路由是页面身份的一部分。只取 pathname + search 的话，hash 路由的 SPA 整个会话都是
+    // 同一个 URL，路由变化被 trackPageViewInternal 的同 URL 去重合并成 1 条 PV。
+    // 页内锚点（#section-2）不算路由，与出口策略、视图标识共用 isHashRoute 这一条判定
+    const route = isHashRoute(location.hash) ? location.hash : ''
+    return `${location.pathname}${location.search}${route}`
   } catch {
     return '/'
   }
@@ -227,34 +232,45 @@ function setupDeclarative(client: MonitorClient): void {
   window.addEventListener('load', scan)
 }
 
-/** 白屏检测：load 后 2s 对视口 4×4 采样点做 elementsFromPoint，全部无内容判定白屏 */
-function setupWhiteScreen(client: MonitorClient): void {
-  window.addEventListener('load', () => {
-    setTimeout(() => {
-      try {
-        const w = window.innerWidth
-        const h = window.innerHeight
-        let empty = 0
-        const total = 16
-        for (let i = 1; i <= 4; i++) {
-          for (let j = 1; j <= 4; j++) {
-            const els = document.elementsFromPoint((w * i) / 5, (h * j) / 5)
-            const top = els.find((el) => el !== document.documentElement && el !== document.body)
-            if (!top) empty += 1
-          }
-        }
-        if (empty === total) {
-          // 白屏：走错误主通道（错误 100% 采样），type 开放枚举
-          void client.transport.send({
-            type: 'WHITE_SCREEN',
-            message: 'blank screen detected (16 sampled points empty)',
-          } as unknown as Parameters<typeof client.transport.send>[0])
-        }
-      } catch {
-        /* 检测失败不影响宿主 */
+/** 白屏检测：对视口 4×4 采样点做 elementsFromPoint，全部无内容判定白屏 */
+function detectWhiteScreen(client: MonitorClient): void {
+  try {
+    const w = window.innerWidth
+    const h = window.innerHeight
+    let empty = 0
+    const total = 16
+    for (let i = 1; i <= 4; i++) {
+      for (let j = 1; j <= 4; j++) {
+        const els = document.elementsFromPoint((w * i) / 5, (h * j) / 5)
+        const top = els.find((el) => el !== document.documentElement && el !== document.body)
+        if (!top) empty += 1
       }
-    }, 2000)
-  })
+    }
+    if (empty === total) {
+      // 白屏：走错误主通道（错误 100% 采样），type 开放枚举
+      void client.transport.send({
+        type: 'WHITE_SCREEN',
+        message: 'blank screen detected (16 sampled points empty)',
+      } as unknown as Parameters<typeof client.transport.send>[0])
+    }
+  } catch {
+    /* 检测失败不影响宿主 */
+  }
+}
+
+/**
+ * load 之后 2 秒检测一次。init 可能晚于 load（脚本异步加载、SPA 延迟启动），那时 load 事件
+ * 不会再触发——原来只挂 load 监听，这种页面上白屏检测整页都不跑。文档已是 complete 就直接调度。
+ */
+function setupWhiteScreen(client: MonitorClient): void {
+  const schedule = (): void => {
+    setTimeout(() => detectWhiteScreen(client), 2000)
+  }
+  if (document.readyState === 'complete') {
+    schedule()
+    return
+  }
+  window.addEventListener('load', schedule, { once: true })
 }
 
 /** 装配全部行为采集器（setupReplace 末尾调用一次；幂等） */

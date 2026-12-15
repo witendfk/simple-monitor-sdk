@@ -1,13 +1,13 @@
 {
   "updatedAt": "2026-12-15",
   "limits": {
-    "browser": 7248,
+    "browser": 7312,
     "core": 22496,
     "protocol": 3808,
     "react": 912,
     "shared": 224,
     "types": 2080,
-    "utils": 7456,
+    "utils": 7584,
     "vue": 752,
     "web": 1344,
     "web-performance": 9840,

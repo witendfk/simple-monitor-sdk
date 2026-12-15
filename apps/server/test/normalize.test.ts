@@ -155,6 +155,26 @@ describe('二次脱敏兜底（§3.3 P0：不信任 SDK 出口，落库前统一
     expect(perfEvent.perf?.[0].value).toBe(2100)
   })
 
+  it('PV url 保留 hash 路由（C-18）：剥掉路径 query 与路由自己的 query，页内锚点不保留', () => {
+    const env = envelopeFixture()
+    env.events = [
+      {
+        kind: 'behavior',
+        behavior: { behaviorType: 'page_view', url: '/app?uid=7#/list?token=secret9' },
+      },
+      { kind: 'behavior', behavior: { behaviorType: 'page_view', url: '/doc#section-2' } },
+    ]
+    const { events } = normalizeEnvelope(env)
+
+    // SDK 出口已经保留 hash 路由；服务端若仍用 stripUrlQuery，入库时又会把 /#/list 削成 /，
+    // hash 路由的各个页面在聚合里重新并成一个
+    const urls = events
+      .filter((e) => e.kind === 'behavior')
+      .map((e) => (e.behavior as Record<string, unknown>)?.url)
+    expect(urls).toEqual(['/app#/list', '/doc'])
+    expect(JSON.stringify(events)).not.toContain('secret9')
+  })
+
   it('旧版 SDK 的 error 载荷（未脱敏）：message/帧/面包屑/http 落库前遮蔽，指纹基于脱敏文本', () => {
     const env = envelopeFixture()
     const rawError = (env.events[0] as { error: Record<string, unknown> }).error

@@ -505,14 +505,20 @@ describe('P7 协议契约', () => {
   - 验收（P4）：`window.dispatchEvent(new ErrorEvent('error', { error: 'boom', message: 'boom' }))`，上报的 `message` 含 `boom`；抛出对象时 message 含键名列表。
   - 结果（2026-12-15）：验收全绿（修复前实测 `message` 是 undefined）。`handleEvents.ts` 新增 `normalizeThrown`：带字符串 `message` 的对象原样通过，其余转成 `{ name, message }`；`throw 42`、`throw null` 同样不丢，跨域脚本的 `Script error.`（`error` 为 null）沿用事件自带的 message。
   - 同一类问题多修一处：`unhandledrejection` 的 reject 原因走同一个函数。原来 `reject({ message: 'x' })` 上报的 message 是整个对象的 JSON 串，跨 realm 的 Error 被串化成 `{}`。
-- [ ] **C-17 load 之后 init，白屏检测与曝光永不执行**（对行）
+- [x] **C-17 load 之后 init，白屏检测与曝光永不执行**（对行）
   - 位置：`packages/browser/src/behaviors.ts:226,233`
   - 修复：init 时 `document.readyState === 'complete'` 就直接调度。
   - 验收：jsdom 里 readyState 本就是 complete。白屏检测需要一个测试可见的调度入口（spy 它被调用）；曝光见 D-06。
-- [ ] **C-18 hash 路由整会话只有 1 条 PV**（实测）
+  - 结果（2026-12-15）：白屏那一半验收全绿（修复前实测 16 点采样 0 次）。`setupWhiteScreen` 拆成调度与检测两段：文档已 `complete` 就直接在 2 秒后检测，否则挂 `load`（`once`）。没有加测试专用入口——桩掉 `document.elementsFromPoint` 就能从外面看到检测跑没跑；此前这段逻辑没有任何测试，顺带补了 16 点全空上报 `WHITE_SCREEN` 的用例。
+  - 曝光那一半实测不成立：init 晚于 load 时，init 时刻已在 DOM 里的 `data-expose` 元素照常曝光（用例在修复前就是绿的）。`setupDeclarative` 的 `load` 监听只是第二次扫描，丢了不影响 init 时已有的元素。曝光真正的问题是 init 之后动态插入的元素不再扫描，归 D-06。
+- [x] **C-18 hash 路由整会话只有 1 条 PV**（实测）
   - 位置：`packages/browser/src/behaviors.ts:31,84`
   - 注意：`packages/utils/src/mask.ts:62-68` 的 `stripUrlQuery` 先在 `#` 处截断，PV url 并入 hash 后出口要把路由部分留下来。
   - 验收（P6）：`pushState('#/a')` 再 `pushState('#/b')`，`pendingCount` 为 3（首屏加两次）。
+  - 结果（2026-12-15）：验收全绿（修复前实测 `pendingCount` 为 1）。PV 的页面身份并入 hash 路由：`pageUrl()` 取 `pathname + search + hash 路由`，同 URL 去重随之生效；`pushState` 与 `hashchange` 两条路径都覆盖。
+  - 哪些 hash 算路由：沿用 `viewIdFromUrl` 已有的约定——只有 `#/` 开头的才算，页内锚点（`#section-2`）不算，否则文档页每点一次目录链接就多一条 PV。判定抽成 `isHashRoute`，采集、出口、视图标识三处共用；三处语义都没变，只是不会再漂移。`#!/`（旧式 hash bang）不在约定内，没动。
+  - 出口：新增 `stripPageViewUrl`（保留 hash 路由，剥掉路径 query、路由自己的 query 与其后的锚点），PV 不再走会在 `#` 处截断的 `stripUrlQuery`。**服务端接入层必须一起改**：`apps/server/src/ingest/normalize.ts` 对 PV url 做了同样的二次剥离，只改客户端的话事件数对了、入库的 url 仍被削成 `/`（服务端用例修复前实测红）。成功请求 url 仍走 `stripUrlQuery`。
+  - wire 形态变化（需要知道）：hash 路由页面的 PV url 从 `/` 变成 `/#/list`。服务端按 url 聚合，hash 路由的各个页面从此分开统计；非 hash 路由的页面字节不变。
 - [x] **C-19 沙箱环境全量静默失败**（实测：事件连缓冲都没进，`send` 不报错）
   - 位置：`packages/core/src/session.ts:27-34,40`
   - 修复：storage getter 的求值移进 try。
@@ -670,10 +676,11 @@ describe('P7 协议契约', () => {
     - CI 在 build 之后执行 `pnpm size`；失败消息给出瘦身与显式上调两条路。
   - 量纲没动（发布产物入口的 gzip 字节），所有历史数字仍可比。
   - 脚本有用例（`test/scripts/sizeCheck.test.ts`，15 条）：它进了 CI，自己的 bug 会拦住所有提交。写用例时抓到一个缺陷——`packages` 目录不存在时脚本直接抛 ENOENT。
-  - 现行限值见 `scripts/size-budget.json`（合计 56860 B，12 入口）。未做的后续：core 是最大的包（22079 B），值得单独看一轮有没有可瘦的依赖或死代码——这是优化工作，不属于门禁本身。
+  - 现行限值见 `scripts/size-budget.json`（合计 56536 B，12 入口）。未做的后续：core 是最大的包（22054 B），值得单独看一轮有没有可瘦的依赖或死代码——这是优化工作，不属于门禁本身。
   - 第一次显式上调（批 1 第 4 组）：browser 实测 6878 → 7101 B（+223 B；取消留痕、fetch 请求头来源、抛出值规范化都是必要代码，可合并的重复已合并），限值 7024 → 7248，按脚本自己的余量规则算。
   - 更正（批 1 第 5 组）：第 4 组曾在这里写「protocol（16 B）与 web（48 B）的限值比现行实测偏松，合计 64 B」，那是心算余量规则得出的错结论。用脚本的 `computeLimit` 复算，两条的现限值正是规则对当前实测给出的值，并没有偏松。限值该不该动，一律以 `computeLimit` 的输出为准。
   - 随 C-23 收紧（批 1 第 5 组，只降不升）：`shared` 624 → 224（实测 145 B）、`types` 2192 → 2080（实测 2011 B）、`core` 22528 → 22496（实测 22043 B）。`web-performance` 实测涨 41 B（reportCallback 抛错隔离），仍在现限值内，限值不动。
+  - 第二次显式上调（批 1 第 6 组）：browser 7248 → 7312（实测 7161 B）、utils 7456 → 7584（实测 7425 B），均按 `computeLimit` 计算。增长来自本组的路由判定、PV url 出口策略、白屏调度。门禁当时是绿的，但两个包的余量掉到 87 B / 31 B，低于规则设计的噪声范围，不回调的话下次 CI 差几十字节就会误报。
 - [ ] **S-06 LICENSE 文件缺失**（对行）
   - 位置：`README.md:164` 链向不存在的 `LICENSE`。
   - 验收：仓库根有 MIT 的 `LICENSE`。
@@ -682,7 +689,7 @@ describe('P7 协议契约', () => {
 
 | 批次                | 条数 | 完成 |
 | ------------------- | ---- | ---- |
-| 批 1 正确性         | 23   | 21   |
+| 批 1 正确性         | 23   | 23   |
 | 批 2 传输与生命周期 | 7    | 0    |
 | 批 3 口径           | 7    | 0    |
 | 批 4 诊断力         | 9    | 0    |

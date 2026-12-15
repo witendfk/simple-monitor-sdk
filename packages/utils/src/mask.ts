@@ -153,6 +153,32 @@ export function stripUrlQuery(url: string): string {
   return queryIdx === -1 ? noHash : noHash.slice(0, queryIdx)
 }
 
+/**
+ * hash 路由判定：带前导斜杠的 hash 才是路由（vue-router / React Router 的 hash 模式都是 `#/…`）。
+ * 页内锚点（`#section-2`）不是路由——它的跳转不改变页面身份，不能让它产生新的 PV。
+ * PV 采集（页面身份）、出口（stripPageViewUrl）、视图标识（viewId）共用这一条规则，三处不能漂移。
+ */
+export function isHashRoute(hash: string): boolean {
+  return hash.startsWith('#/')
+}
+
+/**
+ * PV url 的出口策略：保留 pathname 与 hash 路由，剥掉路径的 query 与 hash 路由自己的 query
+ * （以及路由后面的页内锚点）。
+ * hash 路由是 SPA 的页面身份，不能跟着 query 一起被剥掉——stripUrlQuery 在 `#` 处截断，
+ * 出口会把 `/#/list` 削成 `/`，hash 路由的各个页面在服务端又聚成一个。
+ * `#/list?token=…` 里的 query 与路径 query 同样是凭证藏身处，一并剥掉；不是路由的 hash 不保留。
+ */
+export function stripPageViewUrl(url: string): string {
+  if (!url || typeof url !== 'string') return url
+  const hashIdx = url.indexOf('#')
+  const hash = hashIdx === -1 ? '' : url.slice(hashIdx)
+  const path = stripUrlQuery(hashIdx === -1 ? url : url.slice(0, hashIdx))
+  if (!isHashRoute(hash)) return path
+  const routeEnd = hash.slice(1).search(/[?#]/)
+  return routeEnd === -1 ? path + hash : path + hash.slice(0, routeEnd + 1)
+}
+
 export interface MaskDeepOptions {
   /** 单字符串截断上限（先 mask 后截断——截断边界不会漏出半段凭证） */
   maxString?: number

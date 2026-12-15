@@ -12,12 +12,14 @@ import type {
 } from '@simple-monitor/protocol'
 import type { DeviceInfo } from '@simple-monitor/types'
 import { PROTOCOL_VERSION, PROTOCOL_VERSION as PV } from '@simple-monitor/protocol'
-import { maskDeep, stripUrlQuery } from '@simple-monitor/utils'
+import { maskDeep, stripPageViewUrl, stripUrlQuery } from '@simple-monitor/utils'
 
 /**
  * 行为/api 事件的出口隐私清洗（协议出口兜底，三入口之外的第 4-5 隐私入口）：
- *  - PV url 与成功请求 url 剥 query/hash（token/用户标识藏身处；页面与 API 聚合都按路径语义，
- *    error.http.url 不走此策略——那边的约定是遮蔽凭证、保留 query）；
+ *  - PV url 保留 hash 路由（`/app#/list` 是 SPA 的页面身份），剥掉路径 query 与路由自己的 query
+ *    （token/用户标识藏身处）；
+ *  - 成功请求 url 剥 query/hash（API 聚合按路径语义；error.http.url 不走此策略——那边的约定是
+ *    遮蔽凭证、保留 query）；
  *  - 其余嵌套字符串（声明式/代码埋点 props 等）过 maskDeep 遮蔽+截断，traceId 等标识键保留。
  * 返回新对象不改写入参——载荷仍在 BehaviorTracker 缓冲中，失败重试会复用。
  */
@@ -34,7 +36,7 @@ function sanitizeEgress(
     if (behavior.behaviorType === 'page_view') {
       return {
         kind: 'behavior',
-        behavior: { ...behavior, url: stripUrlQuery(behavior.url) },
+        behavior: { ...behavior, url: stripPageViewUrl(behavior.url) },
       } as MonitorEvent
     }
     return { kind: 'behavior', behavior } as MonitorEvent

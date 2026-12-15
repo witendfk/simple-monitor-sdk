@@ -8,6 +8,8 @@ import {
   mask,
   maskDeep,
   stripUrlQuery,
+  stripPageViewUrl,
+  isHashRoute,
   setPrivacyMaskEnabled,
   htmlElementAsString,
 } from '@simple-monitor/utils'
@@ -104,17 +106,47 @@ describe('mask 纯函数', () => {
   })
 })
 
-describe('stripUrlQuery（PV / 成功请求 URL 的出口策略）', () => {
+describe('stripUrlQuery（成功请求 URL 的出口策略）', () => {
   it('绝对 URL 剥 query 与 hash，保留 origin+pathname', () => {
     expect(stripUrlQuery('https://a.com/p?token=abc&id=1#sec')).toBe('https://a.com/p')
   })
-  it('相对路径剥 query（PV 的 pathname+search 形态）', () => {
+  it('相对路径剥 query（pathname+search 形态）', () => {
     expect(stripUrlQuery('/list?page=2&q=x#top')).toBe('/list')
   })
   it('无 query/hash 原样返回；非字符串原样返回', () => {
     expect(stripUrlQuery('/detail/42')).toBe('/detail/42')
     expect(stripUrlQuery('')).toBe('')
     expect(stripUrlQuery(undefined as unknown as string)).toBe(undefined)
+  })
+})
+
+describe('isHashRoute（采集 / 出口 / 视图标识共用的路由判定，C-18）', () => {
+  it('带前导斜杠的 hash 才是路由', () => {
+    expect(isHashRoute('#/list')).toBe(true)
+    expect(isHashRoute('#/')).toBe(true)
+    expect(isHashRoute('#/list?x=1')).toBe(true)
+  })
+  it('页内锚点与空 hash 不是路由', () => {
+    expect(isHashRoute('#section-2')).toBe(false)
+    expect(isHashRoute('#top')).toBe(false)
+    expect(isHashRoute('')).toBe(false)
+  })
+})
+
+describe('stripPageViewUrl（PV url 的出口策略：保留 hash 路由，C-18）', () => {
+  it('保留 hash 路由，剥掉路径 query 与 hash 路由自己的 query', () => {
+    expect(stripPageViewUrl('/app#/list?x=1')).toBe('/app#/list')
+    expect(stripPageViewUrl('/app?uid=7#/list')).toBe('/app#/list')
+    expect(stripPageViewUrl('https://a.com/app?uid=7#/list#top')).toBe('https://a.com/app#/list')
+  })
+  it('不是路由的 hash（页内锚点）不保留，与 stripUrlQuery 结果一致', () => {
+    expect(stripPageViewUrl('/doc#section-2')).toBe('/doc')
+    expect(stripPageViewUrl('/doc#section-2')).toBe(stripUrlQuery('/doc#section-2'))
+  })
+  it('没有 hash 时与 stripUrlQuery 结果相同；空串 / 非字符串原样返回', () => {
+    expect(stripPageViewUrl('/list?page=2')).toBe(stripUrlQuery('/list?page=2'))
+    expect(stripPageViewUrl('')).toBe('')
+    expect(stripPageViewUrl(undefined as unknown as string)).toBe(undefined)
   })
 })
 

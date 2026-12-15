@@ -14,7 +14,7 @@
  */
 import type { TransportEnvelope, ErrorEvent, StackFrame } from '@simple-monitor/protocol'
 import { LIMITS } from '@simple-monitor/protocol'
-import { mask, maskDeep, stripUrlQuery } from '@simple-monitor/utils'
+import { mask, maskDeep, stripPageViewUrl, stripUrlQuery } from '@simple-monitor/utils'
 
 /** 落库事件（存储契约的输入形状，与 ClickHouse events 表一一对应） */
 export interface NormalizedEvent {
@@ -173,9 +173,10 @@ export function normalizeEnvelope(envelope: TransportEnvelope): NormalizeResult 
         })),
       })
     } else if (event.kind === 'behavior') {
-      // 行为域（M7 ADR-8）：PV/停留/曝光/埋点 白名单入库；PV url 剥 query 后整体二次脱敏
+      // 行为域（M7 ADR-8）：PV/停留/曝光/埋点 白名单入库；PV url 与 SDK 出口同一策略
+      // （保留 hash 路由、剥掉路径 query 与路由自己的 query）后整体二次脱敏
       const b = event.behavior
-      const cleaned = b.behaviorType === 'page_view' ? { ...b, url: stripUrlQuery(b.url) } : b
+      const cleaned = b.behaviorType === 'page_view' ? { ...b, url: stripPageViewUrl(b.url) } : b
       events.push({
         ...base,
         viewId: base.viewId,

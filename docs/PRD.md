@@ -68,7 +68,7 @@
 | **静态资源加载错误**   | script/style/image/media 失败；拆 resource_kind（script/image/css/media/other）                                             | ✅（分类 2026-10-09）         |
 | **HTTP 请求异常**      | 4xx/5xx/网络错误，附 method/url/status/elapsedTime/traceId；响应体安全采样（2048 截断 + 脱敏）                              | ✅                            |
 | **框架错误**           | Vue errorHandler / React ErrorBoundary，组件名解析（React 18 兼容）                                                         | ✅                            |
-| **白屏检测**           | load 后 16 点视口采样（elementsFromPoint），命中全空判定白屏 → 独立错误事件                                                 | ✅                            |
+| **白屏检测**           | load 后 2 秒 16 点视口采样（elementsFromPoint），命中全空判定白屏 → 独立错误事件；init 晚于 load 时从 init 起算                                  | ✅                            |
 | **指纹与去重**         | SDK 侧 message 级 errorId 流量去重；服务端 fingerprint（type+message+堆栈首帧 url:line:col）分组，流量粗/分析细             | ✅                            |
 | **错误分组与发版回归** | 服务端按 fingerprint 聚合 count/firstSeen/lastSeen、记录 releases；按 release 过滤与 isNewInRelease 徽标尚未在查询 API 生效 | ✅ 分组；🚧 M8 发版过滤与徽标 |
 | **SourceMap 符号化**   | 构建后 CLI 上传（release+URL 精确/后缀匹配），错误堆栈还原为源码位置                                                        | ✅ ⚠️ 工件内存态、重启丢失（M7.5 P1 收口） |
@@ -93,7 +93,7 @@
 
 | 功能项            | 说明                                                                                                                                | 状态                                 |
 | ----------------- | ----------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------ |
-| **PV 采集**       | 首次加载（含 loadType：navigate/reload/back_forward）+ 路由变更；同 URL 连续去重                                                    | ✅                                   |
+| **PV 采集**       | 首次加载（含 loadType：navigate/reload/back_forward）+ 路由变更；同 URL 连续去重；hash 路由（`#/…`）计入页面身份，页内锚点不算                                   | ✅                                   |
 | **来源归因**      | referrerHost + utm_source/medium/campaign（search 参数与 referrer 解析，会话内仅首 PV 携带）                                        | ✅（2026-10-09）                     |
 | **页面停留时长**  | PAGE_DWELL：visibilitychange 累计 + 离场期 flush                                                                                    | ✅（含行为通道离场发送，2026-10-10） |
 | **UV 与来源分析** | /api/visits（PV/UV/来源 Top/设备分布）+ 看板访问视图；UV 按 trackerId 去重，sessionId 仅用于会话数；行为采样小于 1 时须披露估算口径 | 🚧 M8                                |
