@@ -12,7 +12,7 @@
 | ADR-2 | 契约先行：`@simple-monitor/protocol` 包（zod 单一事实来源） | ✅ M0 落地 |
 | ADR-3 | 统一拦截层：全项目只允许一处打补丁 | ✅ M1 落地 |
 | ADR-4 | 存储：Postgres（元数据）+ ClickHouse（事件），放弃 Mongo | ✅ 选型定；落地设计见 [ARCHITECTURE §3.2](./ARCHITECTURE.md)（M7.5） |
-| ADR-5 | 看板自建（React + ECharts），Grafana 仅留可选导出 | ✅ M5 落地 |
+| ADR-5 | 看板自建（React + ECharts），Grafana 仅留可选导出 | ✂️ 2026-12-15 裁剪（已落地代码冻结） |
 | ADR-6 | 自研 web-vitals 保留，以官方库为 oracle | ✅ M3 落地 |
 | ADR-7 | 追踪标准：W3C Trace Context 优先 | ✅ M1 落地 |
 | ADR-8 | 行为域埋点：采集升格而非新起炉灶，协议加性演进 | ✅ M7 落地 |
@@ -46,6 +46,8 @@ browser 包是唯一 instrumentation 层（xhr/fetch/history/console 包装只�
 ### ADR-5 看板自建（React + ECharts）
 
 作品集含金量与产品完整度双考量；Grafana 仅留可选导出。六视图：概览 / 错误列表+详情（符号化堆栈+面包屑时间线）/ 性能趋势（按 release 对比）/ 慢资源 / 设备分布 / 告警配置；后续对齐目标见 [PRD §6](./PRD.md)。
+
+**2026-12-15 裁剪**：产品范围收敛为「只做 SDK，按最佳实践做满」。看板不再演进——已提交的 M5/P5 实现原样保留在 `apps/dashboard`（冻结，不新增功能）；未提交的 12 页整合归档在分支 `archive/dashboard-12pages`；Grafana 可选导出一并搁置。服务端保留为验证 SDK 数据所需的最小集。SDK 的工作清单见 [tasks/SDK-BEST-PRACTICE.md](./tasks/SDK-BEST-PRACTICE.md)。[PRD §6](./PRD.md) 的看板视图描述保留为历史产品范围。
 
 ### ADR-6 自研 web-vitals 保留，以官方库为 oracle
 
@@ -100,7 +102,7 @@ fixture 页面 playwright 双跑（自研 vs `web-vitals` 官方库，同一 Per
 - **M7-M9 裁剪线**：可视化圈选（ADR-8 取舍，明确不做）→ 地域/IP 归属（不引 GeoIP）→ 留存小时/跨月粒度（按日即可）→ 事件属性精确聚合（Top-N 近似可接受）。
 - **M10 演进线（明确不在 M10 范围，按序解锁）**：仓库只读上下文 → 自动修复 PR（写权限 + 沙箱 + 验证管线 + 默认人工确认）→ 告警联动自动诊断 → 流式输出。
 
-**不可砍下限**：M0 协议、M1 重构、M2 可靠性、M4 存储选型、错误分组、看板核心视图；协议加性演进纪律、按域采样、曝光去重；输出 schema 校验、prompt 注入隔离、人工闭环。
+**不可砍下限**：M0 协议、M1 重构、M2 可靠性、M4 存储选型、错误分组（看板核心视图于 2026-12-15 随 ADR-5 裁剪移出）；协议加性演进纪律、按域采样、曝光去重；输出 schema 校验、prompt 注入隔离、人工闭环。
 
 ## 4. 对标借鉴纪律
 

@@ -105,6 +105,8 @@ CLS session-window、INP interactionId 聚合 + P98（≤50 取最大 / >50 取 
 
 ## 5. 看板（apps/dashboard）
 
+> 2026-12-15 起冻结（[ADR-5 裁剪](./DESIGN.md)）：本节描述的是已落地形态，不再演进；未提交的 12 页整合归档在分支 `archive/dashboard-12pages`。
+
 Vite + React + ECharts 自建（ADR-5）。现有视图：概览（统计卡 + Top 错误柱图，10s 刷新）/ 错误列表（发版过滤 + 新错误徽标）/ 错误详情（符号化堆栈高亮 + 面包屑时间线）/ 性能分位 / 告警管理（规则 CRUD/启停/触发记录）。目标视图与 M7.5/M8/M9/M10 增量见 [PRD §6](./PRD.md)。
 
 ## 6. 部署

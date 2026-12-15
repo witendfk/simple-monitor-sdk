@@ -1,0 +1,639 @@
+# SDK 最佳实践清单（tasks/SDK-BEST-PRACTICE）
+
+> 创建: 2026-12-15 ｜ 父文档: [CURRENT](./CURRENT.md) ｜ 修复流程: [ARCHITECTURE §7.3](../ARCHITECTURE.md)
+>
+> 状态说明：`[ ]` 待开始 ｜ `[~]` 进行中 ｜ `[x]` 已完成（勾销时回填实测结果）｜ `[-]` 搁置/取消
+>
+> **范围决定（2026-12-15）**：看板砍掉，只做 SDK，按最佳实践做满。本文是 SDK 工作的唯一清单：差距在哪、每条怎么验、按什么顺序做。
+>
+> **怎么用**：认领一条 → 照 §4 的脚手架写出该条的**失败用例**（§5、§6 每条都给了「输入 → 断言」）→ 修到用例转绿 → 全门禁绿 → 勾销并回填结果。
+
+## 1. 标尺与证据等级
+
+监控 SDK 的「最佳实践」用五条不变量衡量，不用功能清单：
+
+| 不变量       | 含义                                                     |
+| ------------ | -------------------------------------------------------- |
+| 数据不丢     | init 之后发生的事件能到服务端，且不重复、不误伤          |
+| 不伤宿主     | SDK 的故障不能让业务请求失败、向业务抛异常、无限占内存   |
+| 口径不谎     | 采样了多少、丢了多少，数据自己说得清                     |
+| 隐私默认安全 | 不配置也不泄露凭证和个人信息                             |
+| 可诊断       | 数据到了之后能定位到元素、脚本、代码行，而不只是一个数字 |
+
+每条清单项带证据等级：
+
+- **实测**：2026-12-15 用临时用例跑出了当前行为，用例写法与 §4 一致。
+- **对行**：读当前源码对应行确认，没有跑用例。
+- **待确认**：结构上成立，触发条件还没有实证。
+
+行号是 2026-12-15 的，动手前先重新定位。
+
+## 2. 范围
+
+**做**：SDK 十个包，加上验证 SDK 数据所需的服务端与门禁最小集（§6）。
+
+**不做**（2026-12-15 定）：
+
+| 不做                                                             | 理由                                                                                                    |
+| ---------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
+| span 级 APM tracing                                              | 是一整个产品面。现有 `traceparent` 注入已满足「和后端链路对齐」；SPA 每个视图的导航耗时不需要 Span 模型 |
+| session replay                                                   | 协议占位保留。体积和隐私面都大，只有做成独立懒加载包才有意义                                            |
+| profiling                                                        | 只有 Chromium 支持，还要 `Document-Policy` 响应头，SDK 单方面做不了                                     |
+| frustration signals、用户反馈组件、logs 与 metrics API、远程配置 | 要么是产品功能，要么需要服务端配合                                                                      |
+| 小程序（ADR-10）                                                 | 属于新平台，不是 SDK 质量；提案保留                                                                     |
+
+**砍掉看板的连带**：
+
+- CURRENT §3.1 的 P5、Phase C/D 与 §5 M8–M10 的看板部分不再执行。
+- `apps/dashboard` 的未提交改动不要求再修（其中的 lint 错误不提交就不存在）。
+- ADR-5、PRD §6、ARCHITECTURE §5 仍把看板写成既定范围。改 ADR 是单独的决定，改之前不动相关代码。
+
+## 3. 已达标基线（不要重造）
+
+对标时最容易犯的错是把已有的当成缺口。以下已核实存在：
+
+- **传输**：指数退避带抖动（`packages/core/src/batchSender.ts:29-31,354-370`）、服从 429/503 的 `Retry-After`、beacon 按 UTF-8 字节精确拆批、IndexedDB 离线缓存与 `online` 重放、信封级 `beforeSend` 与事件级 `beforeDataReport` 双钩子。
+- **隐私**：手机号/身份证/卡号/凭证按值识别的 `mask` 与 `maskDeep`；URL 出口剥 query；consent 门控。
+- **性能**：自研 Core Web Vitals，与官方库的 oracle 一致性测试（ADR-6）；评分阈值与官方一致（INP 200/500、LCP 2.5/4、CLS 0.1/0.25，`packages/web-performance/src/config/scoreDefaultConfig.ts`）；导航耗时九段拆行。
+- **协议**：zod schema 与 LIMITS 两端共用；分域采样；错误风暴节流（`packages/core/src/errorId.ts`）。
+- **采集**：九类错误加白屏检测；十类面包屑；hash 与 history 路由监听；声明式埋点 `data-track` / `data-expose`。
+
+## 4. 测试脚手架参考案例
+
+写验收用例前先读这一节。以下代码都在 2026-12-15 实跑通过。
+
+### 4.0 通用约定
+
+- **环境**：默认是 node。要 DOM 的文件在第一行写 `// @vitest-environment jsdom`。
+- **导入**：包的公开导出用别名 `@simple-monitor/core`（`vitest.config.ts` 已映射到源码）。内部件走相对路径：文件在 `test/` 根时是 `../packages/<pkg>/src/...`，在 `test/<pkg>/` 时多一级。
+- **`window === globalThis`**：任何地方 `delete globalThis.fetch` 都会删掉 `window.fetch`。规则是打桩方负责还原成打桩前的值，不要 `delete`。
+- **独占文件**：打原生补丁的用例（fetch、XHR、console、history）和性能编排用例各自独占一个测试文件。补丁包装绑定 init 时刻的引用；`WebVitals` 有模块级状态和永久监听。
+- **假时钟**：`vi.useFakeTimers()` 配 `await vi.advanceTimersByTimeAsync(5000)`，既推时钟又冲刷微任务。
+- **状态复位**：`clearDedup()`（错误去重）；`resetDefaultMonitorClient()` 加 `delete globalThis.__Monitor__init__`（门面）；`__resetInstrumentationForTest()` 与 `__resetBehaviorsForTest()`（browser 包）。
+- **关标签的事件顺序**（Chrome）：`visibilitychange(hidden)` → `pagehide` → `beforeunload` → `unload`。
+- **测试文件不在任何 typecheck 范围**（根 `tsconfig.json` 排除了测试），类型错误不会被门禁拦，写完至少跑一次 vitest。
+
+### 4.1 P1 纯函数（表驱动）
+
+适用：脱敏、堆栈解析、去重键、协议校验。现有范例 `test/utils/mask.test.ts`。
+
+```ts
+// @vitest-environment jsdom
+import { describe, it, expect, beforeEach } from 'vitest'
+import { mask, maskDeep, setPrivacyMaskEnabled, extractErrorStack } from '@simple-monitor/utils'
+import { Severity } from '@simple-monitor/types'
+
+describe('P1 纯函数（表驱动）', () => {
+  beforeEach(() => setPrivacyMaskEnabled(true))
+
+  it.each([
+    ['用户 13812345678 登录', '用户 [phone] 登录'],
+    ['token=eyJhbGciOi.abc', '[credential]'],
+  ])('mask(%j) === %j', (input, expected) => {
+    expect(mask(input)).toBe(expected)
+  })
+
+  it('maskDeep：敏感键整值遮蔽', () => {
+    expect((maskDeep({ pwd: 'hunter2' }) as Record<string, unknown>).pwd).toBe('[credential]')
+  })
+
+  it('extractErrorStack：V8 帧与 JSC 帧都解析出 url/func/line/column', () => {
+    const v8 = extractErrorStack(
+      {
+        name: 'TypeError',
+        message: 'boom',
+        stack: 'TypeError: boom\n    at pay (http://x.com/app.js:42:7)',
+      },
+      Severity.Normal
+    ) as any
+    expect(v8.stack[0]).toMatchObject({
+      url: 'http://x.com/app.js',
+      func: 'pay',
+      line: 42,
+      column: 7,
+    })
+    const jsc = extractErrorStack(
+      { name: 'TypeError', message: 'boom', stack: 'pay@http://x.com/app.js:42:7' },
+      Severity.Normal
+    ) as any
+    expect(jsc.stack[0]).toMatchObject({
+      url: 'http://x.com/app.js',
+      func: 'pay',
+      line: 42,
+      column: 7,
+    })
+  })
+})
+```
+
+### 4.2 P2 传输行为
+
+适用：批量、重试、离线、离场、多 DSN。现有范例 `test/core/batchSender.test.ts`、`test/core/offlineReliability.test.ts`。
+
+```ts
+// @vitest-environment jsdom
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { PROTOCOL_VERSION, type TransportEnvelope } from '@simple-monitor/protocol'
+import { BatchSender, EnvelopeCache, type CachedEnvelope } from '@simple-monitor/core'
+
+const envelopeFixture = (n: number): TransportEnvelope => ({
+  protocolVersion: PROTOCOL_VERSION,
+  sentAt: Date.now(),
+  auth: { apiKey: 'k', sdk: { name: 't', version: '0' } },
+  session: { sessionId: 's', trackerId: 't' },
+  context: { page: 'http://x/' },
+  events: Array.from({ length: n }, () => ({
+    kind: 'perf',
+    metrics: [{ name: 'fps', value: 60 }],
+  })),
+})
+
+/** 内存版缓存替身（模拟 IndexedDB 语义） */
+class FakeCache extends EnvelopeCache {
+  public items: Array<CachedEnvelope & { id: number }> = []
+  private seq = 0
+  async save(dsn: string, json: string): Promise<void> {
+    this.items.push({ dsn, json, sentAt: Date.now(), id: ++this.seq })
+  }
+  async drain(): Promise<Array<CachedEnvelope & { id: number }>> {
+    return this.items
+  }
+  async deleteById(id: number): Promise<void> {
+    this.items = this.items.filter((e) => e.id !== id)
+  }
+}
+
+const prevFetch = globalThis.fetch
+
+function makeSender(fetchMock: ReturnType<typeof vi.fn>, cache?: EnvelopeCache) {
+  ;(globalThis as any).fetch = fetchMock
+  const sender = new BatchSender({
+    buildEnvelope: (payloads) => ({
+      dsn: payloads[0].dsn,
+      envelope: envelopeFixture(payloads.length),
+    }),
+    ...(cache ? { cache } : {}),
+  })
+  return { sender, fetchMock }
+}
+
+describe('P2 传输行为', () => {
+  beforeEach(() => vi.useFakeTimers())
+  afterEach(() => {
+    vi.useRealTimers()
+    vi.restoreAllMocks()
+    ;(globalThis as any).fetch = prevFetch
+  })
+
+  it('不足 10 条：5s 定时 flush，信封可被 JSON 解析', async () => {
+    const { sender, fetchMock } = makeSender(
+      vi.fn(() => Promise.resolve(new Response(null, { status: 200 })))
+    )
+    sender.add('http://x/report', { a: 1 })
+    expect(sender.bufferedCount).toBe(1)
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    const [url, init] = fetchMock.mock.calls[0]
+    expect(url).toBe('http://x/report')
+    expect(JSON.parse(init.body).events).toHaveLength(1)
+  })
+})
+```
+
+### 4.3 P3 客户端端到端
+
+适用：init 到信封的整条链路。现有范例 `test/core/transportM2.test.ts`。
+
+```ts
+// @vitest-environment jsdom
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { ErrorTypes } from '@simple-monitor/types'
+import { MonitorClient, clearDedup } from '@simple-monitor/core'
+
+const baseOptions = { dsn: 'http://localhost/report', apikey: 'k' }
+const prevFetch = globalThis.fetch
+
+/** 打桩 fetch 并提供「已发出的信封」读取口 */
+function captureEnvelopes() {
+  const fetchMock = vi.fn(() => Promise.resolve(new Response(null, { status: 200 })))
+  ;(globalThis as any).fetch = fetchMock
+  return {
+    fetchMock,
+    sent: (): Array<Record<string, any>> =>
+      fetchMock.mock.calls.map(([, init]) => JSON.parse(init.body)),
+  }
+}
+
+describe('P3 客户端端到端', () => {
+  beforeEach(() => {
+    vi.useFakeTimers()
+    clearDedup()
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+    vi.restoreAllMocks()
+    ;(globalThis as any).fetch = prevFetch
+  })
+
+  it('错误 send → 5s 后出信封', async () => {
+    const { sent } = captureEnvelopes()
+    const client = new MonitorClient()
+    client.init(baseOptions)
+    await client.transport.send({
+      type: ErrorTypes.LOG_ERROR,
+      message: 'm',
+      level: 'Low',
+      url: 'http://x/',
+    })
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(sent()[0].events[0].error.message).toBe('m')
+  })
+})
+```
+
+### 4.4 P4 原生补丁（独占文件）
+
+适用：fetch、XHR、console、history 包装的正确性。现有范例 `test/browser/fetchCollect.test.ts`、`test/browser/instrumentation.test.ts`。
+
+```ts
+// @vitest-environment jsdom
+import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from 'vitest'
+import { ErrorTypes } from '@simple-monitor/types'
+import { MonitorClient } from '@simple-monitor/core'
+import { init as initBrowser, __resetInstrumentationForTest } from '../packages/browser/src/index'
+
+const baseOptions = { dsn: 'http://localhost/report', apikey: 'k' }
+
+describe('P4 fetch 补丁（独占一个文件）', () => {
+  const client = new MonitorClient()
+  const sendSpy = vi.spyOn(client.transport, 'send').mockResolvedValue(undefined)
+  const stubFetch = vi.fn()
+
+  beforeAll(() => {
+    // 顺序铁律：先 stub window.fetch，再 init
+    ;(window as any).fetch = stubFetch
+    initBrowser(baseOptions, client)
+  })
+  beforeEach(() => {
+    stubFetch.mockReset()
+    stubFetch.mockImplementation(() => Promise.resolve(new Response('{}')))
+    client.breadcrumb.clear()
+    sendSpy.mockClear()
+  })
+  afterEach(() => __resetInstrumentationForTest())
+
+  it('原生 fetch 抛错 → 上报 FETCH_ERROR，异常原样抛回业务', async () => {
+    stubFetch.mockReturnValueOnce(Promise.reject(new TypeError('network down')))
+    await expect(window.fetch('http://api.example.com/fail')).rejects.toThrow('network down')
+    await new Promise((r) => setTimeout(r, 0))
+    expect(sendSpy).toHaveBeenCalledTimes(1)
+    expect((sendSpy as any).mock.calls[0][0].type).toBe(ErrorTypes.FETCH_ERROR)
+  })
+})
+```
+
+两个细节：
+
+- 追踪头注入要同时打开 `enableTraceId` 和 `includeHttpUrlTraceIdRegExp`，默认都关。它们经 `client.init()` 绑定，`transport.bindOptions()` 绑不上。
+- `instrumentation.test.ts` 的 `FakeXHR` 只保存最后一个监听器，测不出监听器累积。写 C-15 时要换成保存全部监听器的替身。
+
+### 4.5 P5 性能编排（独占文件）
+
+适用：指标何时报、报几次。单指标层级的范例见 `test/web-performance/vitalsReporting.test.ts`。
+
+下面这条现在会失败（实测 4 次），它同时就是 C-05 的验收用例：
+
+```ts
+// @vitest-environment jsdom
+import { describe, it, expect, afterEach } from 'vitest'
+import { WebVitals } from '../packages/web-performance/src/index'
+
+/** 单条上报 data 是 IMetrics { name, value }；批量上报 data 是 IMetricsObj { [name]: IMetrics } */
+function metricNames(data: unknown): string[] {
+  const d = data as Record<string, unknown>
+  return typeof d['name'] === 'string' ? [d['name']] : Object.keys(d)
+}
+
+describe('P5 性能编排（独占一个文件：模块级状态 + 永久监听，只构造一次）', () => {
+  afterEach(() => {
+    Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true })
+  })
+
+  it('关标签事件序列 → 每个指标恰好上报 1 次', () => {
+    const occurrences = new Map<string, number>()
+    new WebVitals({
+      appId: 'app',
+      version: '1.0.0',
+      immediately: false, // @simple-monitor/web 的默认形态
+      eventSource: { onRequest() {}, onRouteChange() {} },
+      reportCallback: (reportData) => {
+        for (const name of metricNames(reportData.data)) {
+          occurrences.set(name, (occurrences.get(name) ?? 0) + 1)
+        }
+      },
+    })
+
+    const hide = () => {
+      Object.defineProperty(document, 'visibilityState', { value: 'hidden', configurable: true })
+      document.dispatchEvent(new Event('visibilitychange'))
+    }
+    hide() // Chrome 关标签顺序：visibilitychange → pagehide → beforeunload → unload
+    window.dispatchEvent(new Event('pagehide'))
+    window.dispatchEvent(new Event('beforeunload'))
+    window.dispatchEvent(new Event('unload'))
+
+    expect(occurrences.get('page-information')).toBe(1)
+  })
+})
+```
+
+### 4.6 P6 行为域
+
+适用：PV、曝光、`track()`。现有范例 `test/core/behaviorExplicit.test.ts`、`test/browser/behaviors.test.ts`。
+
+```ts
+// @vitest-environment jsdom
+import { describe, it, expect, beforeEach, afterEach } from 'vitest'
+import { MonitorClient } from '@simple-monitor/core'
+import { setupReplace } from '../packages/browser/src/setupReplace'
+import { __resetInstrumentationForTest } from '../packages/browser/src/index'
+import { __resetBehaviorsForTest } from '../packages/browser/src/behaviors'
+
+const baseOptions = { dsn: 'http://localhost/report', apikey: 'k' }
+
+describe('P6 行为域', () => {
+  beforeEach(() => {
+    __resetInstrumentationForTest()
+    __resetBehaviorsForTest()
+  })
+  afterEach(() => {
+    __resetInstrumentationForTest()
+    __resetBehaviorsForTest()
+  })
+
+  it('显式开启 pageView：首屏 PV 自动入队', () => {
+    const client = new MonitorClient()
+    client.init({ ...baseOptions, behavior: { pageView: true } } as never)
+    setupReplace(client)
+    expect(client.behavior.pendingCount).toBe(1)
+  })
+})
+```
+
+行为域的缓冲可以从 `client.behavior.sender.groups` 读（写法见 `behaviorExplicit.test.ts:56-70`）。
+
+### 4.7 P7 协议契约
+
+适用：协议加字段后两端都不丢。SDK 侧在根 `test/protocol/`，服务端侧在 `apps/server/test/normalize.test.ts`（用 `normalizeEnvelope` 断言字段保留）。
+
+```ts
+import { describe, it, expect } from 'vitest'
+import { PROTOCOL_VERSION, TransportEnvelopeSchema } from '@simple-monitor/protocol'
+
+describe('P7 协议契约', () => {
+  it('未知字段被 zod strip（新字段必须进 schema 才能上 wire）', () => {
+    const parsed = TransportEnvelopeSchema.parse({
+      protocolVersion: PROTOCOL_VERSION,
+      sentAt: 1,
+      auth: { apiKey: 'k', sdk: { name: 't', version: '0' } },
+      session: { sessionId: 's', trackerId: 't' },
+      context: { page: '/', unknownField: 1 },
+      events: [{ kind: 'error', error: { type: 'JAVASCRIPT_ERROR', message: 'boom' } }],
+    })
+    expect((parsed.context as Record<string, unknown>).unknownField).toBeUndefined()
+  })
+})
+```
+
+## 5. 清单
+
+四批按工程依赖排序：批 1 不做，后面每个新能力都建在会重复上报、会丢数据的底座上。批 2 的预收集队列和生命周期是「不丢」的最后两块。批 3 的协议改动一次做完。批 4 全是新能力，依赖前面的底座。
+
+### 5.1 批 1：正确性
+
+让已有的能力全部成立。
+
+- [ ] **C-01 数值型凭证与手机号不脱敏**（对行）
+  - 位置：`packages/utils/src/mask.ts:139`
+  - 问题：数值和布尔原样返回，键名遮蔽只对字符串生效。`test/utils/mask.test.ts:99-103` 把这个行为断言成了预期。
+  - 修复：数值先转字符串再判定。命中敏感键整值遮蔽，命中手机号/证件号模式分类遮蔽，时间戳不受影响。
+  - 验收（P1）：`maskDeep({ pwd: 123456 }).pwd === '[credential]'`；`maskDeep({ phone: 13812345678 }).phone === '[phone]'`；`maskDeep({ time: 1727568000000 }).time` 原值不变。
+- [ ] **C-02 凭证值遇 `@` 截断**（对行）
+  - 位置：`packages/utils/src/mask.ts:33`
+  - 问题：值匹配 `[\w.\-/+=]+` 不含 `@`，`password=hello@secret` 脱敏后残留 `@secret`。现有断言用 `toContain`，测不出残留。
+  - 修复：放宽值的字符集；与 C-01、C-03 同批。
+  - 验收（P1）：`mask('password=hello@secret') === '[credential]'`；`mask('password: p@ssw0rd!') === '[credential]'`；现有 `toContain` 断言全部改成精确相等。
+- [ ] **C-03 敏感键名与前缀覆盖窄**（对行）
+  - 位置：`packages/utils/src/mask.ts:33,109`
+  - 问题：值侧只认 `Bearer`、`token=`、`password=`、`pwd=`；敏感键是 9 个精确名。`apikey`、`access_token`、`api_key`、`session`、`cookie`、`Authorization: Basic` 都不遮蔽，而 `error.http.url` 按设计保留 query。
+  - 验收（P1）：`maskDeep({ apikey: 'k1', access_token: 't', cookie: 'c' })` 三个值都是 `'[credential]'`；`mask('Authorization: Basic dXNlcjpwYXNz')` 不含 `dXNlcjpwYXNz`；`maskDeep({ apiKeySet: true }).apiKeySet === true`（键名精确匹配，不做子串）。
+- [ ] **C-04 门面丢 score 与 detail**（对行）
+  - 位置：`packages/web/src/index.ts:58,63`
+  - 问题：`toPerformanceReport` 只取 `value`，全指标 score 和 long-task 三档在 `@simple-monitor/web` 接入形态下全部丢失。
+  - 修复：透传 `{ value, score, detail }`。先把 `toPerformanceReport` 导出供测试（纯函数）。
+  - 验收（P1，配合 `@simple-monitor/core` 的 `toPerfEvent`）：输入 `{ name: 'largest-contentful-paint', value: 1234, score: 0.9, detail: { tiers: { low: 1 } } }`，`toPerfEvent` 的输出里 score 为 `0.9`，且产生 `long-task-low/mid/high` 拆行（输入换成长任务指标时）。
+- [ ] **C-05 性能批量上报无幂等闸门**（实测：关标签同批报 4 次）
+  - 位置：`packages/web-performance/src/index.ts:117-124`
+  - 问题：批量 flush 同时挂在 `beforeunload`、`unload` 和不带 `once` 的 `onHidden` 上；store 的 `clear()` 全仓零调用。每切走一次标签再报 1 次。
+  - 修复：批量 flush 加 once 闸门；store 上报后清空或标记已报；批量形态下取消各指标自己的 hidden 单报。必须和 C-06 一起改，只加 once 会丢 INP 终值。
+  - 验收（P5）：§4.5 的用例转绿；再加一轮 visible → hidden，`page-information` 仍是 1 次。
+- [ ] **C-06 hidden 终值走非紧急通道**（对行）
+  - 位置：`getCLS.ts:106`、`getINP.ts:80`、`getLCP.ts:64`、`getLongTask.ts:55`（均在 `packages/web-performance/src/metrics/`）
+  - 问题：终值调用 `report(metrics)` 没传 urgent，走 `requestIdleCallback`，关标签时不执行。与 `lib/createReporter.ts:13-14` 的自述矛盾。
+  - 验收（单指标层级，仿 `vitalsReporting.test.ts`）：`initLCP(store, report, false)` 投递条目后触发 hidden，`report.mock.calls[0][1] === true`。
+- [ ] **C-07 FCP/FP/FPS 重复补报**（对行）
+  - 位置：`getFCP.ts:48-60`、`getFPS.ts:19-35`
+  - 问题：立即形态采到即报，hidden 又补报一次；`reported` 在批量形态恒为 false，是死标记。
+  - 验收：`initFCP(store, report, true)` 投递 paint 条目后触发 hidden，`report` 恰好 1 次。
+- [ ] **C-08 FPS 未采到记 0 入库**（对行）
+  - 位置：`packages/web-performance/src/lib/calculateFps.ts:30`、`metrics/getFPS.ts:19-20`
+  - 验收：`requestAnimationFrame` 桩不回调，采样完成前触发 hidden，store 里没有 `fps`。
+- [ ] **C-09 `fetch(Request)` 丢宿主请求头**（实测）
+  - 位置：`packages/browser/src/replace.ts:216-218`
+  - 问题：`new Headers(init?.headers)` 为空时整体替换 Request 的头，`Content-Type`、`Authorization` 丢失。
+  - 修复：`input instanceof Request && init?.headers == null` 时回落 `input.headers`。
+  - 验收（P4）：打开两个追踪开关后 `window.fetch(new Request(url, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer t' } }))`，原生 fetch 收到的 `headers` 同时含 `traceparent`、`content-type`、`authorization`；init 与 Request 都带头时 init 优先。
+- [ ] **C-10 `beforePushBreadcrumb` 抛错穿透到宿主**（实测）
+  - 位置：`packages/core/src/breadcrumb.ts:23-35`
+  - 验收（P3）：`client.breadcrumb.beforePushBreadcrumb = () => { throw new Error('x') }` 后，`client.captureException(new Error('y'))` 不抛，且 `transport.send` 被调用。
+- [ ] **C-11 `track()` 的 props 带抛错 getter**（实测）
+  - 位置：`packages/core/src/behavior.ts:44`
+  - 验收（P3）：`client.track('x', props)` 不抛。带抛错 getter 的属性跳过、其余照常，或整个 props 丢弃，二选一写进注释。
+- [ ] **C-12 `maskDeep` 把非普通对象变成 `{}`**（对行）
+  - 位置：`packages/utils/src/mask.ts:144-150`
+  - 问题：Date、Map、Set、Error 的自有可枚举属性为空。`track('x', { d: new Date(0) })` 上报 `{"d":{}}`。
+  - 验收（P3）：出站 `props.d === '1970-01-01T00:00:00.000Z'`。
+- [ ] **C-13 独立形态 `reportCallback` 抛错未隔离**（对行）
+  - 位置：`packages/web-performance/src/lib/createReporter.ts:39,44-49`
+  - 验收：回调为 `vi.fn(() => { throw new Error('x') })`，`reporter(data, true)` 与空闲回调两条路径都不抛。
+- [ ] **C-14 过滤正则带 `/g` 时隔次失效**（实测：3 次漏 1 次）
+  - 位置：`packages/browser/src/handleEvents.ts:142`
+  - 修复：复用 `packages/core/src/transportData.ts:574-583` 的 `matchesPattern`。`core/src/options.ts:126` 的追踪正则同病。
+  - 验收（P4）：`filterXhrUrlRegExp: /\/private\//g`，连发 3 次 `/private/x`，`transport.send` 0 次、面包屑 0 条。
+- [ ] **C-15 XHR 每次 send 累积一个监听器**（对行）
+  - 位置：`packages/browser/src/replace.ts:132`
+  - 修复：改 `loadend` 加 `{ once: true }`。
+  - 验收（P4）：同一个 XHR 实例连续两轮 open/send/完成，完成处理恰好 2 次。替身要保存全部监听器。
+- [ ] **C-16 `throw '字符串'` 丢 message**（实测）
+  - 位置：`packages/browser/src/handleEvents.ts:30-31`、`packages/utils/src/parser.ts:66`
+  - 修复：非 Error 复用 `handleEvents.ts:115-123` 的 `stringifyReason`。
+  - 验收（P4）：`window.dispatchEvent(new ErrorEvent('error', { error: 'boom', message: 'boom' }))`，上报的 `message` 含 `boom`；抛出对象时 message 含键名列表。
+- [ ] **C-17 load 之后 init，白屏检测与曝光永不执行**（对行）
+  - 位置：`packages/browser/src/behaviors.ts:226,233`
+  - 修复：init 时 `document.readyState === 'complete'` 就直接调度。
+  - 验收：jsdom 里 readyState 本就是 complete。白屏检测需要一个测试可见的调度入口（spy 它被调用）；曝光见 D-06。
+- [ ] **C-18 hash 路由整会话只有 1 条 PV**（实测）
+  - 位置：`packages/browser/src/behaviors.ts:31,84`
+  - 注意：`packages/utils/src/mask.ts:62-68` 的 `stripUrlQuery` 先在 `#` 处截断，PV url 并入 hash 后出口要把路由部分留下来。
+  - 验收（P6）：`pushState('#/a')` 再 `pushState('#/b')`，`pendingCount` 为 3（首屏加两次）。
+- [ ] **C-19 沙箱环境全量静默失败**（实测：事件连缓冲都没进，`send` 不报错）
+  - 位置：`packages/core/src/session.ts:27-34,40`
+  - 修复：storage getter 的求值移进 try。
+  - 验收（P3）：把 `window.localStorage`、`sessionStorage` 定义成抛 `SecurityError` 的 getter，`bufferedCount` 为 1，5 秒后 fetch 1 次，信封的 `session.sessionId` 非空。
+- [ ] **C-20 `disabled` 对行为域无效**（实测）
+  - 位置：唯一消费点 `packages/core/src/transportData.ts:502`
+  - 验收（P6）：`disabled: true` 加 `behavior: { pageView: true }`，再 `client.track('x')`，`pendingCount` 为 0。
+- [ ] **C-21 用户主动取消请求被记成错误**（对行）
+  - 位置：`packages/browser/src/replace.ts:244-258`
+  - 验收（P4）：原生 fetch 以 `AbortError` 拒绝，`transport.send` 0 次。
+- [ ] **C-22 inFlight 期间同组事件失去定时触发源**（对行）
+  - 位置：`packages/core/src/batchSender.ts:107-109,161`
+  - 后果：延迟，不丢。
+  - 验收（P2）：首批 flush 挂起时再 add 12 条，挂起请求返回后只靠定时器就发出第二批。
+- [ ] **C-23 死配置清理**（对行）
+  - 清单：`useImgUpload`（`transportData.ts:366` 把未脱敏的旧格式数据放进 URL，服务端只收 v1 信封）、`trackKey`（`:243`，不上 wire）、`silentHashchange`（`flags.ts:33`）、`silentWxOnUnhandledRejection` 与 `silentMiniRoute`（`types/src/options.ts:109,112`）、`packages/shared/src/constants.ts` 的 11 个零引用常量。
+  - 验收：删除后全仓零引用，typecheck 绿。
+
+### 5.2 批 2：传输与生命周期
+
+补齐「不丢」的最后几块。
+
+- [ ] **L-01 `online` 重放双实例重复**（实测：2 条缓存发 4 次）
+  - 位置：`packages/core/src/batchSender.ts:67-71`、`packages/core/src/idbCache.ts:117-130`
+  - 问题：两个 `BatchSender`（`transportData.ts:111`、`behavior.ts:64`）各自监听 `online`，`drain()` 是 `getAll()` 不认领。
+  - 修复：只由一个 sender 监听，或 `replay` 加单飞锁。
+  - 验收（P2）：两个 sender 注入同一个 `FakeCache`，`save` 2 条后 `window.dispatchEvent(new Event('online'))`，fetch 恰好 2 次。
+- [ ] **L-02 多 DSN 离场合并错投**（实测：只发 1 个 beacon）
+  - 位置：`packages/core/src/batchSender.ts:119-122`、`packages/core/src/transportData.ts:162`
+  - 问题：`markLeaving` 把全组 flatten，`buildEnvelopeFor` 返回 `dsn: payloads[0].dsn`。
+  - 验收（P2）：`vi.stubGlobal('navigator', { sendBeacon: beacon })`，向 `http://a/report`、`http://b/report` 各 add 1 条后 `markLeaving()`，beacon 2 次，URL 分别是 a 和 b。
+- [ ] **L-03 `destroy` 做诚实**（对行）
+  - 位置：`packages/core/src/batchSender.ts:414-417`（`reset` 只清定时器和缓冲）、`packages/core/src/client.ts:221-230`
+  - 问题：在途重试继续跑并落缓存；`online` 监听不移除，destroy 后仍会触发重放。与 `transportData.ts:555`、`client.ts:228` 的注释「销毁后不再有任何发送行为」不符。
+  - 验收（P2/P3）：fetch 一直 500，`destroy()` 后推进 60 秒，fetch 调用次数不再增加；destroy 后 dispatch `online`，fetch 不增加。
+- [ ] **L-04 补 `flush()`，门面补齐导出**（对行）
+  - 位置：`packages/web/src/index.ts:21-35`
+  - 问题：门面不导出 `destroy`、`flush`、`track`、`time`。`client` 上没有 `flush`。
+  - 修复：`client.flush(timeout): Promise<boolean>` 包两个 sender 的 `flushAll()`；门面转出。
+  - 验收（仿 `test/web/facade.test.ts`）：`import * as web from '@simple-monitor/web'`，四个名字都是函数；`flush()` 把缓冲中的事件发出并返回 `true`。
+- [ ] **L-05 预收集队列**（对行）
+  - 问题：异步脚本下 init 之前的错误直接丢，没有 loader 占位。
+  - 修复：新增子路径 `@simple-monitor/web/loader`，init 前只挂 `error` 和 `unhandledrejection` 并排队，init 后回放。
+  - 验收：loader 排 3 条错误后 init，全部上报且各 1 次。
+- [ ] **L-06 导入即有副作用**（对行）
+  - 位置：`packages/core/src/index.ts:62`（导入即创建默认实例，两个 sender 和 `online` 监听在 init 前就挂上）；十个包的 `package.json` 都没有 `sideEffects`。
+  - 修复：默认实例延迟到首次调用创建；十包声明 `"sideEffects": false`。
+  - 验收（独立文件）：`vi.spyOn(window, 'addEventListener')` 后 `await import('@simple-monitor/web')`，没有 `online`、`pagehide`、`visibilitychange` 被注册。
+- [ ] **L-07 destroy 后可重新 init**（对行；可选，先决定做不做）
+  - 现状：`packages/browser/src/index.ts` 头注释明确声明不支持（原生补丁闭包持有旧实例）。这是已声明的边界，不是遗漏。
+  - 做：接上 `packages/utils/src/interceptor.ts:62-121` 里没接线的还原逻辑，`destroy` 时调用。
+  - 不做：保持声明，L-03 把 `destroy` 的语义做诚实即可。
+
+### 5.3 批 3：口径
+
+协议改动在这一批一次做完。
+
+- [ ] **H-01 去重键不看出错位置**（对行）
+  - 位置：`packages/core/src/errorId.ts:33`
+  - 问题：JS 错误的去重键只用 `type + name + message`。同一句报错在三个不同代码点抛出，整个会话总共只报 2 次。
+  - 修复：键加规范化后的顶层帧位置（`getRealPath(url):line:column`）。
+  - 验收（P1，仿 `test/core/errorId.test.ts`）：同 message 不同 `stack[0].url` 的两条数据各自能创建 2 次、第 3 次为 `null`；`/users/1/a.js` 与 `/users/2/a.js` 视为同一位置。
+- [ ] **H-02 丢弃计数回传**（对行）
+  - 问题：去重、过滤、采样、溢出的丢弃只有 `logger.warn`，没有账本。
+  - 修复：协议加性扩展 `kind: 'report'` 事件，按「事件类型 × 丢弃原因」计数，随下一个成功信封或离场 beacon 带上。原因至少五种：`dedup`、`sample`、`filter`、`queue_overflow`、`offline_expired`。
+  - 验收（P3 + P7）：同一错误发 5 次，下一个信封含 `{ kind: 'error', reason: 'dedup', count: 3 }`；`TransportEnvelopeSchema.parse` 不丢该字段。
+- [ ] **H-03 采样率随数据上报**（对行）
+  - 位置：`packages/protocol/src/schema.ts`（context 无采样率字段）
+  - 验收（P3 + P7）：`sampleRate: 0.5, apiSampleRate: 0.1, trackSampleRate: 1`，信封 context 里的采样率字段等于这三个值，服务端 `normalizeEnvelope` 保留。字段名先写进 SPEC。
+- [ ] **H-04 session 级采样**（对行）
+  - 位置：`packages/core/src/behavior.ts:35`（逐事件随机）
+  - 修复：对 sessionId 做一次哈希决定整会话采不采。
+  - 验收（P3）：桩住随机源，`trackSampleRate: 0.5` 下同一会话 `track()` 1000 次，要么全不采，要么采到会话上限。
+- [ ] **H-05 `sdkVersion` 恒为 `0.0.1`**（实测）
+  - 位置：`packages/shared/src/constants.ts:16-18`（注释说构建期替换，没有任何替换）；`packages/core/src/client.ts:77-81` 硬编码 `'0.1.0'`。
+  - 修复：构建期注入包版本。
+  - 验收（P3）：主通道信封 `auth.sdk.version` 等于 `packages/core/package.json` 的 `version`；行为信封同值。
+- [ ] **H-06 协议加 `handled` 与 `mechanism`**（对行）
+  - 位置：`packages/core/src/external.ts:22-26`（`CaptureHint` 只有 `level` 和 `tag`）
+  - 验收（P3 + P7）：`client.captureException()` 上报 `mechanism: 'manual'`、`handled: true`；window `error` 事件是 `'onerror'`、`false`；`unhandledrejection` 是 `'onunhandledrejection'`、`false`。
+- [ ] **H-07 行为信封与主信封基座不一致**（实测）
+  - 位置：`packages/core/src/client.ts:77-81` 对比 `packages/core/src/transportData.ts:151-155`
+  - 问题：行为域的 trackerId 不走 `backTrackerId` 钩子，`page` 不清洗，版本号另一套。
+  - 修复：抽一个共享的基座函数。
+  - 验收（P3）：`backTrackerId: () => 'user-42'` 时两类信封的 `session.trackerId` 都是 `'user-42'`；`page` 都经过 `sanitizePageUrl`。
+
+### 5.4 批 4：诊断力
+
+- [ ] **D-01 `cause` 链**（对行）
+  - 问题：没有 `.cause` 处理，没有关联错误。
+  - 验收（P1 + P3）：`new Error('b', { cause: new Error('a') })` 产出两条关联错误；深度上限 5；`a.cause = a` 不死循环。
+- [ ] **D-02 Vitals 归因**（对行）
+  - 位置：`packages/web-performance/src/metrics/getLCP.ts`（无元素）、`getINP.ts:72`（只有目标 class）、`getCLS.ts`
+  - 验收（单指标层级，fake entry 带 `element`）：LCP 的 `detail` 有元素选择器、资源 URL 和三个子阶段；CLS 有最大偏移元素；INP 有目标选择器和三阶段耗时（输入延迟、处理、呈现延迟）。
+- [ ] **D-03 LoAF 长帧脚本归因**（对行）
+  - 位置：`packages/web-performance/src/metrics/getLongTask.ts:29-30`（只透传容器级 attribution）
+  - 方案：三档计数全量，最慢 Top-N 做脚本归因，不支持 LoAF 时保持 long-task 基线。
+  - 验收：`supportedEntryTypes` 含 `long-animation-frame` 时注册观察器；投递带 `scripts` 的条目后产出 `long-frame-script` 指标行，字段对齐 `PerformanceScriptTiming`；不支持时不注册；条数受 LIMITS 约束。
+- [ ] **D-04 SPA 软导航**（对行）
+  - 位置：`getLCP.ts:54`（`store.has` 只取首次值）、`packages/core/src/transportData.ts:155`（perf 的 viewId 取 flush 时刻）
+  - 验收（P5 + P3）：路由切换后新视图的 LCP 上报带新的 viewId；perf 事件的 viewId 等于采集时刻的视图。
+- [ ] **D-05 全埋点点击**（对行）
+  - 问题：点击只进面包屑。
+  - 修复：`behavior.click` 开关，产出独立的 click 事件，带选择器和截断后的文本，支持黑名单，默认关。
+  - 验收（P6）：开启后点击按钮，`pendingCount` 加 1，payload 的 `behaviorType` 是 `click`，文本过 `mask`；黑名单选择器不采。
+- [ ] **D-06 曝光支持动态 DOM**（对行）
+  - 位置：`packages/browser/src/behaviors.ts:219-227`
+  - 问题：只在 init 和 load 扫描一次，注释却写「轮询扫描」；还向宿主 DOM 写 `data-expose-done` 属性。
+  - 验收（P6）：load 后动态插入 `[data-expose]` 并让 IntersectionObserver 桩报告相交，600ms 后 1 条 expose；宿主 DOM 无新增属性。
+- [ ] **D-07 堆栈解析测试**（对行；实测 V8 与 JSC 的基本帧可解析）
+  - 位置：`packages/utils/src/parser.ts`；`test/utils/` 下没有它的测试。
+  - 验收（P1 表驱动）：V8（含 `async` 帧和 eval 帧）、JSC（`@` 形式、`[native code]`、eval 帧）、Gecko（含 `columnNumber` 回落）三组 fixture，每帧断言 url、func、line、column。
+- [ ] **D-08 默认噪声忽略表**（对行）
+  - 验收（P3）：不配 `ignoreErrors` 时，`ResizeObserver loop limit exceeded` 和 `chrome-extension://` 来源的错误不上报；用户配置时与默认表合并。
+- [ ] **D-09 手动上报的上下文与手动面包屑**（对行）
+  - 位置：`packages/core/src/external.ts:22-26`
+  - 修复：`CaptureHint` 加 `extra`、`tags`、`fingerprint`；新增 `client.addBreadcrumb()` 并从门面转出。
+  - 验收（P3）：`client.captureException(err, { extra: { orderId: 1 }, tags: { plan: 'pro' } })` 的对应字段出现在信封里；`addBreadcrumb` 的条目出现在下一个错误事件的 `breadcrumbs`。
+
+## 6. 服务端与门禁最小集
+
+只保留验证 SDK 数据所需的几项。
+
+- [ ] **S-01 ClickHouse DDL 语法错误**（对行）
+  - 位置：`docker/clickhouse/init.sql:131`（类型与 COMMENT 之间多了逗号，全新卷初始化失败）
+  - 验收：全新卷 `docker compose up`，三容器 healthy。
+- [ ] **S-02 PG 批量 upsert 同批同指纹抛错，整信封进死信**（对行，依据 PostgreSQL 文档语义，未实机执行）
+  - 位置：`apps/server/src/storage/pg/pg-issue.store.ts:21-33`、`apps/server/src/ingest/ingest.service.ts:46-47`
+  - 修复：入参先按指纹折叠。
+  - 验收（`apps/server/test/pg-metadata.test.ts`）：`upsertIssues(KEY, [fp × 3])` 不抛，只剩 1 行，`first_seen` 取最小。
+- [ ] **S-03 协议新字段的承运**（对行）
+  - 验收（`apps/server/test/normalize.test.ts`）：`normalizeEnvelope` 保留 H-02、H-03、H-06、D-09 新增的字段。
+- [ ] **S-04 CI 加 ClickHouse 与 Postgres 容器**（对行）
+  - 位置：`.github/workflows/ci.yml` 无 services；`apps/server/test/ch-equivalence.test.ts:111`、`pg-metadata.test.ts:19` 是 `skipIf(!URL)`。
+  - 验收：CI 日志里两组各 5 条用例执行而不是 skipped；等价性用例扩到 `visitsReport`、`apiMonitorReport`、`traceLookup`、`errorDetail`。
+- [ ] **S-05 体积门禁**（实测：core 22073 B，预算 21446 B）
+  - 位置：`.github/workflows/ci.yml` 无 size 步骤；`scripts/size-check.mjs:9` 的注释说 CI 会执行。
+  - 验收：`pnpm size` 退出码 0；CI 有该步骤；注释与事实一致。
+- [ ] **S-06 LICENSE 文件缺失**（对行）
+  - 位置：`README.md:164` 链向不存在的 `LICENSE`。
+  - 验收：仓库根有 MIT 的 `LICENSE`。
+
+## 7. 进度
+
+| 批次                | 条数 | 完成 |
+| ------------------- | ---- | ---- |
+| 批 1 正确性         | 23   | 0    |
+| 批 2 传输与生命周期 | 7    | 0    |
+| 批 3 口径           | 7    | 0    |
+| 批 4 诊断力         | 9    | 0    |
+| 服务端与门禁最小集  | 6    | 0    |
