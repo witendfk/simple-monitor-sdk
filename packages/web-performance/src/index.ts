@@ -86,8 +86,8 @@ class WebVitals implements IWebVitals {
       scoreConfig,
       eventSource as IEventSource | undefined
     )
-    // 资源耗时：hidden/unload 采集慢资源 Top-N（自身注册监听，阈值可配）
-    initResourceTiming(metricsStore, reporter, resourceThreshold, resourceTopN)
+    // 资源耗时：hidden/unload 时快照慢资源 Top-N（阈值可配；批量形态作为定稿器由 flush 触发）
+    initResourceTiming(metricsStore, reporter, resourceThreshold, resourceTopN, immediately)
     // 长任务：hidden 时终值上报（定位主线程阻塞源，M3）
     initLongTask(metricsStore, reporter, immediately)
 
@@ -112,16 +112,20 @@ class WebVitals implements IWebVitals {
       initFPS(metricsStore, reporter, logFpsCount as number, immediately)
     })
 
-    // immediately=false 时，页面隐藏 / 卸载时批量上报。
-    // 卸载上报必须同步（urgent=true）：requestIdleCallback 在页面销毁后不执行。
-    ;[beforeUnload, unload, onHidden].forEach((fn) => {
-      fn(() => {
-        const metrics = this.getCurrentMetrics()
-        if (Object.keys(metrics).length > 0 && !immediately) {
-          reporter(metrics, true)
-        }
-      })
-    })
+    // immediately=false（批量形态）：页面隐藏 / 卸载时批量上报。每次都是
+    // 「定稿终值 → 取走尚未上报的指标 → 紧急上报」：
+    //  - 定稿器由各指标登记在 store 上，flush 先跑它们再取数——指标不各自监听 hidden，
+    //    否则先后取决于注册顺序（INP/FPS/FCP 晚于这里的监听），关标签时终值赶不上；
+    //  - 按指标记已报：来回切标签不重报，首次 flush 之后才采到的（自定义 mark、后台加载完的 NT）下次照报；
+    //  - 必须同步（urgent=true）：requestIdleCallback 在页面销毁后不执行。
+    if (!immediately) {
+      const flush = (): void => {
+        metricsStore.runFinalizers()
+        const pending = metricsStore.drain()
+        if (Object.keys(pending).length > 0) reporter(pending, true)
+      }
+      ;[beforeUnload, unload, onHidden].forEach((fn) => fn(flush))
+    }
   }
 
   getCurrentMetrics(): IMetricsObj {

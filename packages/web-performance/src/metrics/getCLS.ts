@@ -77,7 +77,7 @@ export const createClsAccumulator = (): ClsAccumulator => {
 export const initCLS = (
   store: MetricsStore,
   report: IReportHandler,
-  _immediately = true,
+  immediately = true,
   scoreConfig?: IScoreConfig
 ): void => {
   if (!isPerformanceObserverSupported()) {
@@ -88,23 +88,29 @@ export const initCLS = (
   const acc = createClsAccumulator()
   const po = observe('layout-shift', (entry: PerformanceEntry) => acc.process(entry as LayoutShift))
 
-  const stopListening = (): void => {
+  /** 定稿：清空缓冲、断开观察、终值入库 */
+  const finalize = (): void => {
     // 清空 observer 缓冲区里尚未回调的条目，避免漏采
     if (po?.takeRecords) {
       po.takeRecords().forEach((entry: PerformanceEntry) => acc.process(entry as LayoutShift))
     }
     po?.disconnect()
 
-    const metrics = {
+    store.set(metricsName.CLS, {
       name: metricsName.CLS,
       value: roundByFour(acc.value),
       score: calcScore(metricsName.CLS, acc.value, scoreConfig),
-    } as IMetrics
-
-    store.set(metricsName.CLS, metrics)
-    // CLS 仅在 hidden 定稿——hidden 即终值上报（原 if(immediately) 门控使默认形态永不上报）
-    report(metrics)
+    } as IMetrics)
   }
 
-  onHidden(stopListening, true)
+  // CLS 仅在 hidden 定稿。批量形态交给编排层 flush（定稿 + 紧急取报）；
+  // 立即形态 hidden 即终值上报，必须走紧急通道——rIC 在页面隐藏后不执行
+  if (immediately) {
+    onHidden(() => {
+      finalize()
+      report(store.get(metricsName.CLS), true)
+    }, true)
+  } else {
+    store.addFinalizer(finalize)
+  }
 }

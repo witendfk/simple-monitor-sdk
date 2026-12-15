@@ -27,7 +27,7 @@ import calcScore from '../lib/calculateScore'
 export const initINP = (
   store: MetricsStore,
   report: IReportHandler,
-  _immediately = true,
+  immediately = true,
   scoreConfig?: IScoreConfig
 ): void => {
   if (!isPerformanceObserverSupported()) {
@@ -57,29 +57,31 @@ export const initINP = (
   // INP 的 P98 需要全量交互样本（§3.7）
   const po = observe('event', entryHandler, { durationThreshold: 40 })
 
-  const stopListening = (): void => {
+  /** 定稿（仅在 hidden）：INP 的 P98 需要全量交互样本，提前定稿会偏 */
+  const finalize = (): void => {
     if (po?.takeRecords) {
       po.takeRecords().map(entryHandler)
     }
     po?.disconnect()
 
-    if (!store.has(metricsName.INP) && interactions.size > 0) {
-      const { value, record } = computeINPFromInteractions([...interactions.values()])
-      const metrics = {
-        name: metricsName.INP,
-        value: {
-          eventName: record?.name,
-          targetCls: (record?.target as HTMLElement)?.className,
-          duration: roundByFour(value, 2),
-        },
-        score: calcScore(metricsName.INP, value, scoreConfig),
-      } as IMetrics
+    if (store.has(metricsName.INP) || interactions.size === 0) return
 
-      store.set(metricsName.INP, metrics)
-      // INP 在 hidden 定稿（P98 需全量交互样本）——终值必报
-      report(metrics)
-    }
+    const { value, record } = computeINPFromInteractions([...interactions.values()])
+    store.set(metricsName.INP, {
+      name: metricsName.INP,
+      value: {
+        eventName: record?.name,
+        targetCls: (record?.target as HTMLElement)?.className,
+        duration: roundByFour(value, 2),
+      },
+      score: calcScore(metricsName.INP, value, scoreConfig),
+    } as IMetrics)
+    // 立即形态终值走紧急通道；批量形态由编排层 flush 取走
+    if (immediately) report(store.get(metricsName.INP), true)
   }
 
-  onHidden(stopListening, true)
+  // INP 在 afterLoad 才注册，晚于编排层 flush 的监听：批量形态必须走定稿器，
+  // 自己监听 hidden 的话 flush 先发快照、INP 才定稿
+  if (immediately) onHidden(finalize, true)
+  else store.addFinalizer(finalize)
 }

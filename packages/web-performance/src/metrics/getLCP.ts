@@ -58,15 +58,17 @@ export const initLCP = (
         score: calcScore(metricsName.LCP, value.startTime, scoreConfig),
       } as IMetrics)
     }
-    // hidden 终值必报；立即形态在交互定格时即报（reported 防重复）
-    if ((fromHidden || immediately) && !reported) {
+    // 立即形态：交互定格或 hidden 即报一次（reported 防重复），hidden 触发的走紧急通道。
+    // 批量形态不单报——终值已在 store，由编排层 flush 取走
+    if (immediately && !reported) {
       reported = true
-      report(store.get(metricsName.LCP))
+      report(store.get(metricsName.LCP), fromHidden)
     }
   }
 
   // LCP 定义为「用户首次交互前的最大内容绘制」，交互或页面隐藏即定格
-  onHidden(() => finalize(true), true)
+  if (immediately) onHidden(() => finalize(true), true)
+  else store.addFinalizer(() => finalize(true))
   ;['click', 'keydown'].forEach((event: string) => {
     addEventListener(
       event,

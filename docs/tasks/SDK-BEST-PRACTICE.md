@@ -301,7 +301,7 @@ describe('P4 fetch 补丁（独占一个文件）', () => {
 
 适用：指标何时报、报几次。单指标层级的范例见 `test/web-performance/vitalsReporting.test.ts`。
 
-下面这条现在会失败（实测 4 次），它同时就是 C-05 的验收用例：
+编排层的范例已入库：`test/web-performance/perfFlush.test.ts`（C-05 的验收用例）。整个文件只构造一个 `WebVitals`——模块级状态加永久监听，多次构造会让后一个实例的回调被前一个实例的监听重复触发；多个场景按生命周期顺序写成一串 `it`。`requestIdleCallback` 要桩成「永不回调」，否则 jsdom 本身没有这个 API，非紧急路径也是同步的，测不出「紧急」。
 
 ```ts
 // @vitest-environment jsdom
@@ -437,22 +437,28 @@ describe('P7 协议契约', () => {
   - 问题：`toPerformanceReport` 只取 `value`，全指标 score 和 long-task 三档在 `@simple-monitor/web` 接入形态下全部丢失。
   - 修复：透传 `{ value, score, detail }`。先把 `toPerformanceReport` 导出供测试（纯函数）。
   - 验收（P1，配合 `@simple-monitor/core` 的 `toPerfEvent`）：输入 `{ name: 'largest-contentful-paint', value: 1234, score: 0.9, detail: { tiers: { low: 1 } } }`，`toPerfEvent` 的输出里 score 为 `0.9`，且产生 `long-task-low/mid/high` 拆行（输入换成长任务指标时）。
-- [ ] **C-05 性能批量上报无幂等闸门**（实测：关标签同批报 4 次）
+- [x] **C-05 性能批量上报无幂等闸门**（实测：关标签同批报 4 次）
   - 位置：`packages/web-performance/src/index.ts:117-124`
   - 问题：批量 flush 同时挂在 `beforeunload`、`unload` 和不带 `once` 的 `onHidden` 上；store 的 `clear()` 全仓零调用。每切走一次标签再报 1 次。
   - 修复：批量 flush 加 once 闸门；store 上报后清空或标记已报；批量形态下取消各指标自己的 hidden 单报。必须和 C-06 一起改，只加 once 会丢 INP 终值。
   - 验收（P5）：§4.5 的用例转绿；再加一轮 visible → hidden，`page-information` 仍是 1 次。
-- [ ] **C-06 hidden 终值走非紧急通道**（对行）
+  - 结果（2026-12-15）：验收全绿（`test/web-performance/perfFlush.test.ts`）。实现没有用全局 once 闸门，改成**按指标记已报**：`store.set` 记为待报，flush 时 `drain()` 取走并标记已报。原因有两条——全局 once 会让首次 flush 之后才采到的指标（自定义 mark、后台加载完的 NT）永远没有下一次 flush；指标各自监听 hidden 时与 flush 的先后取决于注册顺序（INP / FPS / FCP 晚于 flush 注册），关标签时 flush 先发快照、INP 才定稿。现在批量形态的指标只向 store 登记定稿器（`addFinalizer`），flush 固定为「跑定稿器 → drain → 紧急上报」。
+  - 编排层实测：关标签四事件只触发 1 次同步 flush，含 page-information / CLS / INP / RT；回到可见后晚到的 FCP 下次 hidden 只报它自己；无新增时再隐藏 3 次零上报。
+- [x] **C-06 hidden 终值走非紧急通道**（对行）
   - 位置：`getCLS.ts:106`、`getINP.ts:80`、`getLCP.ts:64`、`getLongTask.ts:55`（均在 `packages/web-performance/src/metrics/`）
   - 问题：终值调用 `report(metrics)` 没传 urgent，走 `requestIdleCallback`，关标签时不执行。与 `lib/createReporter.ts:13-14` 的自述矛盾。
-  - 验收（单指标层级，仿 `vitalsReporting.test.ts`）：`initLCP(store, report, false)` 投递条目后触发 hidden，`report.mock.calls[0][1] === true`。
-- [ ] **C-07 FCP/FP/FPS 重复补报**（对行）
+  - 验收（单指标层级，仿 `vitalsReporting.test.ts`）：`initLCP(store, report, true)` 投递条目后触发 hidden，`report.mock.calls[0][1] === true`，CLS / INP / LongTask / FPS 同理；批量形态（`false`）指标不再调用 `report`，终值由编排层 flush 送达。
+  - 结果（2026-12-15）：验收全绿。验收原文写的是 `initLCP(store, report, false)`，按 C-05 的结论改成上面这样：批量形态的指标自己不报，「紧急」的证明移到编排层（`perfFlush.test.ts` 把 `requestIdleCallback` 桩成永不回调，仍能在 hidden 事件里同步收到）。
+  - 实测补充（比清单记的多一条）：立即形态下 FPS 未采满就隐藏，`report` 一次都没被调用——兜底监听是在 promise 兑现后才注册的，那时 hidden 已经过去。现在由 `initFPS` 自己监听 hidden 并同步结算。
+- [x] **C-07 FCP/FP/FPS 重复补报**（对行）
   - 位置：`getFCP.ts:48-60`、`getFPS.ts:19-35`
   - 问题：立即形态采到即报，hidden 又补报一次；`reported` 在批量形态恒为 false，是死标记。
   - 验收：`initFCP(store, report, true)` 投递 paint 条目后触发 hidden，`report` 恰好 1 次。
-- [ ] **C-08 FPS 未采到记 0 入库**（对行）
+  - 结果（2026-12-15）：验收全绿（修复前实测 2 次）。`reported` 在采到即报时置位，hidden 兜底只在「采到时页面已隐藏、rIC 不执行」的情况下补一次；批量形态完全不再监听 hidden。FP 同构同改。
+- [x] **C-08 FPS 未采到记 0 入库**（对行）
   - 位置：`packages/web-performance/src/lib/calculateFps.ts:30`、`metrics/getFPS.ts:19-20`
   - 验收：`requestAnimationFrame` 桩不回调，采样完成前触发 hidden，store 里没有 `fps`。
+  - 结果（2026-12-15）：验收全绿。`calculateFps.ts` 改为 `lib/createFpsSampler.ts`：一帧未采到结算结果是 `undefined`，`initFPS` 不入库；结算改成同步的 `settle()`，由 flush 的定稿器触发，保证值先于取数入库（原实现自己监听 document 的 `visibilitychange`，晚于 flush 的 window 捕获监听，赶不上）。入库至多一次。
 - [ ] **C-09 `fetch(Request)` 丢宿主请求头**（实测）
   - 位置：`packages/browser/src/replace.ts:216-218`
   - 问题：`new Headers(init?.headers)` 为空时整体替换 Request 的头，`Content-Type`、`Authorization` 丢失。
@@ -639,7 +645,7 @@ describe('P7 协议契约', () => {
 
 | 批次                | 条数 | 完成 |
 | ------------------- | ---- | ---- |
-| 批 1 正确性         | 23   | 4    |
+| 批 1 正确性         | 23   | 8    |
 | 批 2 传输与生命周期 | 7    | 0    |
 | 批 3 口径           | 7    | 0    |
 | 批 4 诊断力         | 9    | 0    |

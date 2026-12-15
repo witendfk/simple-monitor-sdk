@@ -20,7 +20,7 @@ new WebVitals({
     // reportData: { sessionId, appId, version, data: IMetrics, timestamp }
     console.log(reportData)
   },
-  immediately: false,       // false: 卸载时批量上报；true: 采到即报
+  immediately: false,       // false: 隐藏/卸载时批量上报（每次只报尚未上报的指标）；true: 采到即报
   resourceThreshold: 300,   // 慢资源阈值 ms
   resourceTopN: 10,
 })
@@ -59,4 +59,4 @@ new WebVitals({
 自定义性能打点（mark / measure）。
 
 ### `getCurrentMetrics(): IMetricsObj`
-获取当前所有已采集指标（批量上报用）。
+获取当前所有已采集指标（含已上报的；批量上报内部用 `drain()` 只取未报的）。

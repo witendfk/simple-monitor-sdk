@@ -28,7 +28,7 @@ flowchart TD
     编排 -->|"构造时立即"| RT["initResourceTiming（hidden/unload 采慢资源）"]
     编排 -->|"pageshow 事件"| Paint["initFP / initFCP"]
     编排 -->|"load 完成"| Loaded["initNavigationTiming / initINP / initFPS"]
-    编排 -->|"beforeunload / unload / onHidden"| Batch["批量 report（urgent 同步）"]
+    编排 -->|"beforeunload / unload / onHidden<br/>（immediately=false）"| Batch["flush：跑定稿器 → drain 待报指标<br/>→ 批量 report（urgent 同步）"]
 
     Env & CLS & LCP & CCP & RT & Paint & Loaded --> Store[("MetricsStore<br/>中央指标仓库")]
     Store --> Reporter["createReporter<br/>普通=idle回调 / 紧急=同步"]
@@ -42,7 +42,7 @@ flowchart TD
 | 构造立即 | CLS / LCP / CCP / 环境信息 | 这些要尽早注册 observer / 劫持，否则漏采早期事件 |
 | `pageshow` | FP / FCP | 绘制发生在 pageshow 后，注册早了也没数据 |
 | `load` 完成 | NavigationTiming / INP / FPS | 加载完成后才有完整的瀑布 / 交互 / 稳定帧率 |
-| 卸载/隐藏 | 批量 report + RT 采集 | `immediately=false` 时批量上报；RT 也在此时 `getEntriesByType('resource')` 快照 + urgent 上报 |
+| 卸载/隐藏 | 批量 flush + RT 快照 | `immediately=false` 时每次隐藏/卸载 flush 一次：先跑定稿器（CLS / LCP / INP / LongTask / FPS / RT 把终值入库），再 `drain()` 取走尚未上报的指标紧急上报——按指标记已报，来回切标签不重报，之后才采到的下次照报。RT 在此时 `getEntriesByType('resource')` 快照 |
 
 ---
 
@@ -74,10 +74,10 @@ flowchart LR
     H -->|"无效"| Push
     Term["终止信号<br/>onHidden / 用户交互"] --> Final["takeRecords 清缓冲<br/>+ disconnect"]
     Final --> M["封装 metrics{name,value,score}"]
-    M --> S["store.set"]
+    M --> S["store.set（记为待报）"]
     S --> R{"immediately?"}
-    R -->|"是"| R1["report（普通，走 idle）"]
-    R -->|"否"| R2["攒到 unload<br/>report（urgent 同步）"]
+    R -->|"是"| R1["report<br/>（hidden 触发的走 urgent 同步，其余 idle）"]
+    R -->|"否"| R2["编排层 flush<br/>drain 待报指标 → report（urgent 同步）"]
 ```
 
 五步里**非显而易见的决策**（这些是照抄学不到的，详见 [§5 基础设施](#5-采集基础设施lib)）：
@@ -86,6 +86,8 @@ flowchart LR
 2. `firstHiddenTime` 过滤——后台标签页加载时浏览器节流，测得的值是假的，只采前台事件。
 3. 终止时 `takeRecords()` + `disconnect()`——把缓冲区里还没回调的条目一次性取出来，防止丢数据。
 4. `onHidden` 当终止点——LCP/CLS/INP 是持续型指标，没有自然完成时刻，用"页面隐藏"兜底。
+   批量形态下指标**不自己监听** hidden，而是把定稿登记到 store（`addFinalizer`），由编排层 flush 先于取数统一执行：
+   各自监听的话，与 flush 的先后取决于注册顺序（INP/FPS/FCP 晚于 flush 注册），关标签时 flush 先发快照、指标才定稿，终值随 rIC 一起丢。
 
 ---
 
@@ -96,7 +98,7 @@ flowchart LR
 | [observe.ts](src/lib/observe.ts) | 封装 PerformanceObserver 注册 | 先查 `supportedEntryTypes`，开 `buffered: true` |
 | [getFirstHiddenTime.ts](src/lib/getFirstHiddenTime.ts) | 记录页面首次变隐藏的时刻 | 用 getter 动态返回（初始 `Infinity`，隐藏后更新） |
 | [onHidden.ts](src/lib/onHidden.ts) | 统一的"页面隐藏"监听 | 同时听 `visibilitychange` + `pagehide`（兼容） |
-| [store.ts](src/lib/store.ts) | 指标中央仓库（Map） | `set/get/has/getValues`，批量上报就 `getValues()` |
+| [store.ts](src/lib/store.ts) | 指标中央仓库（Map）+ 批量 flush 的两件事 | `set/get/has/getValues`；`addFinalizer/runFinalizers`（终值定稿，先于取数）；`drain`（取走待报指标并标记已报，批量上报用它而不是 `getValues()`） |
 | [createReporter.ts](src/lib/createReporter.ts) | 把指标封装成 IReportData 交给业务 | **普通**走 `requestIdleCallback`（不阻塞主线程）；**紧急**(unload) 同步回调（否则页面销毁回调永不触发，数据全丢） |
 | [proxyHandler.ts](src/lib/proxyHandler.ts) | 劫持 fetch / xhr / history | CCP 用；fetch 的 resource 归一化为 url string（`normalizeResource`） |
 
@@ -153,9 +155,10 @@ flowchart LR
 - **关键实现**：每满 1s 结算一次 `frame / 实际秒数`，采 `logFpsCount` 次取平均。
 - **坑（均已修）**：
   - 计时必须用 `performance.now()`（单调高精度），旧用 `Date.now()` 有时钟跳变风险。
-  - 后台 tab 时 rAF 被暂停 → 采不满样本 → Promise 永久 pending。现监听 `visibilitychange`，隐藏时主动结算。
+  - 后台 tab 时 rAF 被暂停 → 采不满样本 → Promise 永久 pending。现由 `initFPS` 在隐藏时同步结算：采样器自己不监听 `visibilitychange`，否则会晚于编排层 flush 的 window 捕获监听，值赶不上取数。
+  - 一帧都没采到时结算结果是 `undefined`，不记 0——0 会被当成「掉帧到 0」写进库。
   - 停止条件 `>= count`（修了 off-by-one）。
-- **代码**：[calculateFps.ts](src/lib/calculateFps.ts)
+- **代码**：[createFpsSampler.ts](src/lib/createFpsSampler.ts)
 
 ### 6.6 CCP（自定义内容绘制）—— 业务可用首屏
 
@@ -207,7 +210,7 @@ flowchart TD
 - **数据源**：`performance.getEntriesByType('resource')`（每个资源自带 DNS/连接/TTFB/下载时间点）。
 - **判定**：单个资源 `duration >= resourceThreshold`（默认 300ms，**可配**）即视为慢，进入 `slowTop`。不依赖 DNS/网络判定——DNS 是 NavigationTiming 页面级独立采（[§6.7](#67-navigation-timing加载瀑布)），网络仅作快照上下文。
 - **数据结构**：每个慢资源带 `stages`（dnsLookup/connection/ssl/ttfb/download 拆解，**跨域无 TAO 时为 null**）、`transferSize`、`initiatorType`、`url`（脱敏去 query/hash）+ 会话 `network` 快照。
-- **采集时机**：`hidden/unload` 时 `getEntriesByType('resource')` 快照（entry 累积不清，一次性覆盖整会话），筛 Top-N，urgent 同步上报。
+- **采集时机**：`hidden/unload` 时 `getEntriesByType('resource')` 快照（entry 累积不清，一次性覆盖整会话），筛 Top-N。立即形态 urgent 同步上报；批量形态入 store，由编排层 flush 取走。
 - **跨域处理**：无 `Timing-Allow-Origin` 时阶段时间点全为 0，`stages=null` 只留可信的 `duration`（避免把"拿不到"误读为"很快"）。
 - **配置**：`resourceThreshold`（默认 300）、`resourceTopN`（默认 10）。
 - **边界**：`downlink`/`effectiveType` 是浏览器对整体下行的估算，network 快照只作参考、不参与判定。
@@ -221,10 +224,12 @@ flowchart TD
 
 | 策略 | 行为 | 适用 |
 |---|---|---|
-| `immediately=true` | 每个指标采到就 report（走 idle 回调） | 实时观察 |
-| `immediately=false` | 攒在 store，**卸载/隐藏时** `getCurrentMetrics()` 批量 report | 省请求（默认） |
+| `immediately=true` | 每个指标采到就 report（走 idle 回调）；hidden 才定稿的指标（CLS / LCP / INP / LongTask / FPS / RT）在隐藏时 **urgent 同步**上报终值，各报一次 | 实时观察 |
+| `immediately=false` | 攒在 store。每次隐藏/卸载 flush 一次：跑定稿器 → `drain()` 取走尚未上报的指标 → 批量 report（urgent 同步）。按指标记已报：来回切标签不重报，首次 flush 之后才采到的（自定义 mark、后台加载完的 NT）下次照报 | 省请求（默认） |
 
 **卸载上报必须 `urgent`**（同步）：`requestIdleCallback` 在页面销毁后不执行，批量数据会整批丢失。见 [createReporter.ts](src/lib/createReporter.ts) 的 urgent 分流。
+
+为什么批量形态的指标不各自监听 hidden：它们与编排层 flush 的先后取决于注册顺序（INP / FPS / FCP 在 `afterLoad` / `setTimeout` 里才注册，晚于 flush 的监听）。关标签时 flush 先发快照、INP 才定稿，终值再走 rIC 就整个丢掉。现在终值定稿统一登记在 store 上，flush 保证「先定稿、后取数」。
 
 ### reportCallback 的传输要求（集成契约）
 

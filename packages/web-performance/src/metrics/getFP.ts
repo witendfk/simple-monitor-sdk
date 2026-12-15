@@ -37,6 +37,7 @@ export const initFP = (
   immediately = true,
   scoreConfig?: IScoreConfig
 ): void => {
+  let reported = false
   getFP()
     ?.then((entry: PerformanceEntry) => {
       const metrics = {
@@ -45,17 +46,21 @@ export const initFP = (
         score: calcScore(metricsName.FP, entry.startTime, scoreConfig),
       } as IMetrics
       store.set(metricsName.FP, metrics)
-      if (immediately) report(metrics)
+      if (immediately) {
+        reported = true
+        report(metrics)
+      }
     })
     .catch((error) => {
       console.error(error)
     })
-  // immediately=false（批量形态）：FCP/FP 值在采到后不变，hidden 兜底补报一次
+
+  if (!immediately) return
+  // 立即形态：采到时页面已隐藏（晚于 load 注入）→ rIC 不执行，hidden 时紧急补报一次（reported 防重）。
+  // 批量形态不监听：值已在 store，编排层 flush 统一取走
   onHidden(() => {
-    if (!reported && store.has(metricsName.FP)) {
-      reported = true
-      report(store.get(metricsName.FP))
-    }
+    if (reported) return
+    reported = true
+    if (store.has(metricsName.FP)) report(store.get(metricsName.FP), true)
   }, true)
-  let reported = false
 }

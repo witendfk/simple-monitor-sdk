@@ -16,7 +16,7 @@ import { createLongTaskAccumulator } from '../lib/longTaskAccumulator'
 export const initLongTask = (
   store: MetricsStore,
   report: IReportHandler,
-  _immediately = true
+  immediately = true
 ): void => {
   if (!isPerformanceObserverSupported()) return
   if (!PerformanceObserver.supportedEntryTypes?.includes('longtask')) return
@@ -31,7 +31,8 @@ export const initLongTask = (
     })
   })
 
-  const stopListening = (): void => {
+  /** 定稿（仅在 hidden） */
+  const finalize = (): void => {
     if (po?.takeRecords) {
       po.takeRecords().forEach((entry: PerformanceEntry) =>
         acc.process({ duration: entry.duration, name: entry.name })
@@ -39,7 +40,8 @@ export const initLongTask = (
     }
     po?.disconnect()
     if (acc.state.count === 0) return
-    const metrics = {
+
+    store.set(metricsName.LONG_TASK, {
       name: metricsName.LONG_TASK,
       value: acc.state.count,
       detail: {
@@ -49,11 +51,11 @@ export const initLongTask = (
         tiers: acc.state.tiers,
         top: acc.state.top,
       },
-    } as unknown as IMetrics
-    store.set(metricsName.LONG_TASK, metrics)
-    // 长任务在 hidden 定稿——终值必报（原 if(immediately) 门控使默认形态永不上报）
-    report(metrics)
+    } as unknown as IMetrics)
+    // 立即形态终值走紧急通道；批量形态由编排层 flush 取走
+    if (immediately) report(store.get(metricsName.LONG_TASK), true)
   }
 
-  onHidden(stopListening, true)
+  if (immediately) onHidden(finalize, true)
+  else store.addFinalizer(finalize)
 }

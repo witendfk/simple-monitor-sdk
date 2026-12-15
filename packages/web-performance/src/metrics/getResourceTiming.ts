@@ -73,7 +73,8 @@ export const initResourceTiming = (
   store: MetricsStore,
   report: IReportHandler,
   threshold: number = DEFAULT_THRESHOLD,
-  topN: number = DEFAULT_TOP_N
+  topN: number = DEFAULT_TOP_N,
+  immediately = true
 ): void => {
   // 资源 entry 累积不清，hidden/unload 时快照一次即可覆盖整会话；
   // done 保证只采报一次，避免 hidden 来回触发导致重复上报
@@ -91,9 +92,13 @@ export const initResourceTiming = (
     }
     const metrics = { name: metricsName.RT, value: reportData }
     store.set(metricsName.RT, metrics)
-    // unload/hidden 路径，必须同步送达（urgent）
-    report(metrics, true)
+    // 立即形态：unload/hidden 路径必须同步送达（urgent）；批量形态由编排层 flush 取走
+    if (immediately) report(metrics, true)
   }
 
-  ;[beforeUnload, unload, onHidden].forEach((fn) => fn(collect))
+  if (immediately) {
+    ;[beforeUnload, unload, onHidden].forEach((fn) => fn(collect))
+  } else {
+    store.addFinalizer(collect)
+  }
 }
