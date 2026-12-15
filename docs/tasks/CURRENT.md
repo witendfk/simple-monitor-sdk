@@ -13,7 +13,7 @@
 | 里程碑       | M0-M7 基础能力已落地；§3.3 收口（6/7）；M7.5 P1/P2/P3 完成（P3 含浏览器验收盘）；P5a/b/c 完成（性能 tabs+排行/概览密度/SourceMap 页/面包屑人话化）；**S1 手动能力完成待提交**；进行中**演示剧场**（Phase A 载体重构 → B 核心补强 → C 生产形态 → D 叙事） |
 | 测试         | 最近记录为 268 tests；CI 当前执行 typecheck×3 / lint / build / test / conformance，尚无 size 步骤        |
 | 需求基线     | [PRD](../PRD.md) v1.0.0；Web 核心产品为当前交付线，AI 与小程序不阻塞首发                                 |
-| 开放 P0      | SDK 侧 2 条（门面丢 score、fetch 丢请求头；脱敏绕过、性能重复上报已于 2026-12-15 修复）+ 服务端最小集 2 条，清单见 [SDK-BEST-PRACTICE](./SDK-BEST-PRACTICE.md)（2026-12-15 全仓评审；权限分离与隐私旁路已闭合的结论不变）                        |
+| 开放 P0      | SDK 侧 1 条（fetch 丢请求头；脱敏绕过、性能重复上报、门面丢 score 已于 2026-12-15 修复）+ 服务端最小集 2 条，清单见 [SDK-BEST-PRACTICE](./SDK-BEST-PRACTICE.md)（2026-12-15 全仓评审；权限分离与隐私旁路已闭合的结论不变）                        |
 | npm 发布     | 搁置（注册被反滥用拦截，找他人账号；流程就绪见 PUBLISH.md）                                              |
 | 基础设施验证 | docker 环境已立（colima）：三容器 healthy，P1 接线 + P2 分表全链路绿；k6 已实测（2k/s p95 4.8ms 达标，5k/s 延迟优化进 4.3）                  |
 

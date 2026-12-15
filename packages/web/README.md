@@ -42,8 +42,11 @@ app.use(MonitorVue)
 
 ## API
 
-### `init(options: InitOptions = {}): void`
-门面入口，幂等（防重复初始化）。内部编排 browser init + web-performance（性能走 core transport，`eventType:performance` → trackDsn、不去重）。
+### `init(options: InitOptions = {}): boolean`
+门面入口，幂等（防重复初始化），返回是否启动成功。内部编排 browser init + web-performance（性能走 core transport，`eventType:performance` → trackDsn、不去重）。
+
+### `toPerformanceReport(reportData: unknown): PerformanceReportData | null`
+把 web-performance 的上报（单个 `IMetrics` 或批量 `IMetricsObj`）转成 core 的性能上报数据：数值型指标是 `{ value, score?, detail? }`，对象型的（NavigationTiming / RT / INP / ACT）保持扁平。`init` 内部用它；自行编排 `WebVitals` 并接自定义传输时可直接复用。
 
 ### `log(data)`
 手动上报日志（转出 core 实现）。

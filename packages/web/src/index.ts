@@ -43,27 +43,54 @@ const _global = getGlobal<any>()
 // 防重复初始化标记位：HMR / StrictMode 下 init 可能被多次调用
 const INIT_FLAG = '__Monitor__init__'
 
+/** web-performance 的 IMetrics（只列转换用得到的字段） */
+interface MetricsLike {
+  value?: unknown
+  score?: unknown
+  detail?: unknown
+}
+
 /**
  * 把 web-performance 的 IReportData 转成 core transport 的 PerformanceReportData。
  * data 可能是单个 IMetrics { name, value } 或批量 IMetricsObj { [name]: IMetrics }。
  * 性能数据走 core transport（统一 sendBeacon 卸载兜底），eventType:performance 走 trackDsn、不去重。
+ *
+ * score 与 detail 必须一起交给 core：core 的 toPerfMetric 从 { value, score, detail } 里取评分，
+ * 长任务三档（long-task-low/mid/high）也从 detail.tiers 拆行。只传 value 的话，
+ * 自研 CWV 的评分和长任务分档在门面接入形态下全部丢失（独立形态下都有，一进门面就没了）。
+ * 导出供测试与自定义传输的接入方使用（纯函数）。
  */
-function toPerformanceReport(reportData: unknown): PerformanceReportData | null {
+export function toPerformanceReport(reportData: unknown): PerformanceReportData | null {
   const data = (reportData as { data?: unknown } | null)?.data
   if (!data || typeof data !== 'object') return null
   const metrics: Record<string, unknown> = {}
   const d = data as Record<string, unknown>
   if ('name' in d && 'value' in d) {
     // 单个 IMetrics
-    metrics[String(d.name)] = d.value
+    metrics[String(d.name)] = toMetricValue(d as MetricsLike)
   } else {
     // IMetricsObj：{ [name]: { name, value } }
     for (const [key, val] of Object.entries(d)) {
-      const m = val as { value?: unknown } | undefined
-      metrics[key] = m && typeof m === 'object' && 'value' in m ? m.value : val
+      const m = val as MetricsLike | undefined
+      metrics[key] = m && typeof m === 'object' && 'value' in m ? toMetricValue(m) : val
     }
   }
   return { eventType: 'performance', metrics }
+}
+
+/**
+ * 指标值 → core 认的形态，分两种主值：
+ *  - 数值型（LCP / FCP / FPS / long-task…）：{ value, score?, detail? }，core 把数值主值与评分提到顶层；
+ *  - 对象型（NT / RT / INP / ACT）：值本身就是明细，core 自己从里面提取数值主值、整体当 detail——
+ *    所以保持扁平、score 平级并入；包成 { value: obj } 会让 detail 多套一层，读明细的路径全变。
+ * score 只在是数值时才带：未配置评分的指标 web-performance 给的是 null，而 core 把整个对象当 detail，
+ * 原样透传会在 wire 上留下 "score":null。
+ */
+function toMetricValue(m: MetricsLike): unknown {
+  const score = typeof m.score === 'number' ? { score: m.score } : {}
+  return m.value && typeof m.value === 'object'
+    ? { ...(m.value as object), ...score }
+    : { value: m.value, ...score, detail: m.detail }
 }
 
 /** 把默认 client 的事件总线适配成性能引擎的事件源（只订阅，不打补丁） */

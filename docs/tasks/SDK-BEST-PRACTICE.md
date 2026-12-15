@@ -432,11 +432,16 @@ describe('P7 协议契约', () => {
   - 结果（2026-12-15）：验收全绿。键名改为「以凭证片段结尾」匹配，同一张表驱动文本侧与 `maskDeep` 侧；`apikey / api_key / x-api-key / access_token / session / session_id / cookie / userPassword / client_secret / secret_key / private_key` 均遮蔽，`author / passengerCount / sessionStorage / tokenizer / tokenCount` 与标识键 `apiKey / apiKeySet` 不误伤。Cookie 头整行遮蔽。
   - 组级实证：攻击变体 17 条无残留，已转回归（`mask.test.ts`「攻击变体回归」）；1MB 文本 `mask` 约 6.8ms（旧 5.6ms），单次线性扫描无回溯——响应体整包先 mask 后截断，不能拖慢宿主。服务端 `ingest/normalize.ts` 复用同一套函数，两端同时生效。
   - 已知边界：凭证键下的**对象**按子键判定，不整值遮蔽——信封上下文自己的 `session` / `auth` 就是对象。所以 `{ secret: { value: 'x' } }` 里的 `value` 不会因父键被遮。
-- [ ] **C-04 门面丢 score 与 detail**（对行）
+- [x] **C-04 门面丢 score 与 detail**（对行）
   - 位置：`packages/web/src/index.ts:58,63`
   - 问题：`toPerformanceReport` 只取 `value`，全指标 score 和 long-task 三档在 `@simple-monitor/web` 接入形态下全部丢失。
   - 修复：透传 `{ value, score, detail }`。先把 `toPerformanceReport` 导出供测试（纯函数）。
   - 验收（P1，配合 `@simple-monitor/core` 的 `toPerfEvent`）：输入 `{ name: 'largest-contentful-paint', value: 1234, score: 0.9, detail: { tiers: { low: 1 } } }`，`toPerfEvent` 的输出里 score 为 `0.9`，且产生 `long-task-low/mid/high` 拆行（输入换成长任务指标时）。
+  - 结果（2026-12-15）：验收全绿（`test/web/perfReport.test.ts` 8 条 + `facade.test.ts` 的胶水路径 1 条）。两条实现细节与验收原文略有出入：
+    - 对象型主值的指标（NT / RT / INP / ACT）保持扁平、`score` 平级并入，不包成 `{ value: obj }`——core 从顶层读 `pageLoad` / `duration` / `slowTop`，包一层会让 detail 多套一层。
+    - `score` 只在是数值时才带。web-performance 对未配置评分的指标给 `null`，而 core 把整个对象当 detail，原样透传会在 wire 上留下 `"score":null`。
+  - 胶水路径用例走的是真实链路（`init` → 批量 flush → `client.send`）：把转换函数临时换回旧行为它会红（`expected 560 to deeply equal { value: 560, score: … }`）。
+  - 体积：`web` 1266 B / 预算 1276 B。中途试过把转换函数抽成独立模块，产物多出两行模块边界注释，超预算 3 B，于是按本条修复原话放回 `index.ts` 并导出。量体积要用门禁脚本自己的口径（Node `zlib.gzipSync`），命令行 `gzip -c` 会少算几个字节。
 - [x] **C-05 性能批量上报无幂等闸门**（实测：关标签同批报 4 次）
   - 位置：`packages/web-performance/src/index.ts:117-124`
   - 问题：批量 flush 同时挂在 `beforeunload`、`unload` 和不带 `once` 的 `onHidden` 上；store 的 `clear()` 全仓零调用。每切走一次标签再报 1 次。
@@ -645,7 +650,7 @@ describe('P7 协议契约', () => {
 
 | 批次                | 条数 | 完成 |
 | ------------------- | ---- | ---- |
-| 批 1 正确性         | 23   | 8    |
+| 批 1 正确性         | 23   | 9    |
 | 批 2 传输与生命周期 | 7    | 0    |
 | 批 3 口径           | 7    | 0    |
 | 批 4 诊断力         | 9    | 0    |
