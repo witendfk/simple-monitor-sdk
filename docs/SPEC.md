@@ -109,7 +109,7 @@ zod schema 为单一事实来源，TS 类型由 zod 推导；SDK 发送端（生
 
 1. **指纹分工**：SDK errorId = message 级 hash（流量去重，`maxDuplicateCount` 兜底）；服务端 fingerprint = (type + message + 堆栈首帧 url:line:col) hash。流量侧粗、分析侧细。
 2. **采样**：错误 100% 不采样；perf 按 `sampleRate`、行为按 `trackSampleRate`、成功请求按 `apiSampleRate`（默认 0.1）在采集层过滤（省流量也省内存）。
-3. **隐私目标**：默认脱敏（手机号/身份证/卡号/凭证/JWT → `[phone]` 等分类替换）+ 全字段截断；错误/性能与行为/API 信封均在出口兜底，服务端独立二次脱敏；`enablePrivacyMask` 默认开。出口兜底（`maskDeep`：标识键/数值保留、先 mask 后截断、幂等）与 ingest 二次脱敏已落地（2026-10-10，PV/成功 API URL 剥 query）；声明式属性出口脱敏 + 采集端 LIMITS（键数/序列化体积）均已对齐。
+3. **隐私目标**：默认脱敏（手机号/身份证/卡号/凭证/JWT → `[phone]` 等分类替换）+ 全字段截断；错误/性能与行为/API 信封均在出口兜底，服务端独立二次脱敏；`enablePrivacyMask` 默认开。出口兜底（`maskDeep`：标识键保留、凭证键下字符串/数值/数组整值遮蔽、时间戳区间的数值保留、先 mask 后截断、幂等）与 ingest 二次脱敏已落地（2026-10-10，PV/成功 API URL 剥 query）；声明式属性出口脱敏 + 采集端 LIMITS（键数/序列化体积）均已对齐。2026-12-15 口径修正：凭证键按「键名以凭证片段结尾」匹配（`apikey`、`access_token`、`session`、`cookie`、驼峰复合键均命中），文本侧支持 JSON 引号形态（`"password":"x"`），`@ : = % ! ,` 不再截断凭证值，Date/Map/Set/Error 出口降级为可读形态（[SDK-BEST-PRACTICE](./tasks/SDK-BEST-PRACTICE.md) C-01/02/03/12）。
 
 ### 3.5 版本演进纪律
 

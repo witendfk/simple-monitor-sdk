@@ -413,20 +413,25 @@ describe('P7 协议契约', () => {
 
 让已有的能力全部成立。
 
-- [ ] **C-01 数值型凭证与手机号不脱敏**（对行）
+- [x] **C-01 数值型凭证与手机号不脱敏**（对行）
   - 位置：`packages/utils/src/mask.ts:139`
   - 问题：数值和布尔原样返回，键名遮蔽只对字符串生效。`test/utils/mask.test.ts:99-103` 把这个行为断言成了预期。
   - 修复：数值先转字符串再判定。命中敏感键整值遮蔽，命中手机号/证件号模式分类遮蔽，时间戳不受影响。
   - 验收（P1）：`maskDeep({ pwd: 123456 }).pwd === '[credential]'`；`maskDeep({ phone: 13812345678 }).phone === '[phone]'`；`maskDeep({ time: 1727568000000 }).time` 原值不变。
-- [ ] **C-02 凭证值遇 `@` 截断**（对行）
+  - 结果（2026-12-15）：三条验收全绿。数值只遮「手机号形态」与「>=16 位整数」两类，10~15 位整数（秒/毫秒时间戳、订单号）原样保留；布尔与数组在凭证键下整值遮蔽。`mask.test.ts` 里把泄露断言成预期的两条已改：`token: 123` 改为遮蔽；`pass: false` 归入「歧义键只遮字符串」。
+- [x] **C-02 凭证值遇 `@` 截断**（对行）
   - 位置：`packages/utils/src/mask.ts:33`
-  - 问题：值匹配 `[\w.\-/+=]+` 不含 `@`，`password=hello@secret` 脱敏后残留 `@secret`。现有断言用 `toContain`，测不出残留。
+  - 问题：值匹配 `[\w.\-/+=]+` 不含 `@`，`password=hello@secret` 脱敏后残留 `@secret`。现有断言用 `toContain`，测不出残留。实测补充：值侧还要求键后直接跟 `=`/`:`，JSON 的 `"password":"x"` 隔着引号完全不匹配——最常见的请求体形态整体不遮。
   - 修复：放宽值的字符集；与 C-01、C-03 同批。
-  - 验收（P1）：`mask('password=hello@secret') === '[credential]'`；`mask('password: p@ssw0rd!') === '[credential]'`；现有 `toContain` 断言全部改成精确相等。
-- [ ] **C-03 敏感键名与前缀覆盖窄**（对行）
+  - 验收（P1）：`mask('password=hello@secret') === 'password=[credential]'`；`mask('password: p@ssw0rd!') === 'password: [credential]'`；`mask('{"password":"p@ss,w0rd!"}') === '{"password":"[credential]"}'`；现有 `toContain` 断言全部改成精确相等。
+  - 结果（2026-12-15）：验收全绿。验收原文写的是整段 `key=value` 替换成 `[credential]`，实现改成**遮值不遮键**——键名不是秘密，留着才看得出哪一项被遮，JSON/表单形态也不被破坏；此处验收已按实现改写。
+- [x] **C-03 敏感键名与前缀覆盖窄**（对行）
   - 位置：`packages/utils/src/mask.ts:33,109`
   - 问题：值侧只认 `Bearer`、`token=`、`password=`、`pwd=`；敏感键是 9 个精确名。`apikey`、`access_token`、`api_key`、`session`、`cookie`、`Authorization: Basic` 都不遮蔽，而 `error.http.url` 按设计保留 query。
   - 验收（P1）：`maskDeep({ apikey: 'k1', access_token: 't', cookie: 'c' })` 三个值都是 `'[credential]'`；`mask('Authorization: Basic dXNlcjpwYXNz')` 不含 `dXNlcjpwYXNz`；`maskDeep({ apiKeySet: true }).apiKeySet === true`（键名精确匹配，不做子串）。
+  - 结果（2026-12-15）：验收全绿。键名改为「以凭证片段结尾」匹配，同一张表驱动文本侧与 `maskDeep` 侧；`apikey / api_key / x-api-key / access_token / session / session_id / cookie / userPassword / client_secret / secret_key / private_key` 均遮蔽，`author / passengerCount / sessionStorage / tokenizer / tokenCount` 与标识键 `apiKey / apiKeySet` 不误伤。Cookie 头整行遮蔽。
+  - 组级实证：攻击变体 17 条无残留，已转回归（`mask.test.ts`「攻击变体回归」）；1MB 文本 `mask` 约 6.8ms（旧 5.6ms），单次线性扫描无回溯——响应体整包先 mask 后截断，不能拖慢宿主。服务端 `ingest/normalize.ts` 复用同一套函数，两端同时生效。
+  - 已知边界：凭证键下的**对象**按子键判定，不整值遮蔽——信封上下文自己的 `session` / `auth` 就是对象。所以 `{ secret: { value: 'x' } }` 里的 `value` 不会因父键被遮。
 - [ ] **C-04 门面丢 score 与 detail**（对行）
   - 位置：`packages/web/src/index.ts:58,63`
   - 问题：`toPerformanceReport` 只取 `value`，全指标 score 和 long-task 三档在 `@simple-monitor/web` 接入形态下全部丢失。
@@ -459,10 +464,11 @@ describe('P7 协议契约', () => {
 - [ ] **C-11 `track()` 的 props 带抛错 getter**（实测）
   - 位置：`packages/core/src/behavior.ts:44`
   - 验收（P3）：`client.track('x', props)` 不抛。带抛错 getter 的属性跳过、其余照常，或整个 props 丢弃，二选一写进注释。
-- [ ] **C-12 `maskDeep` 把非普通对象变成 `{}`**（对行）
+- [x] **C-12 `maskDeep` 把非普通对象变成 `{}`**（对行）
   - 位置：`packages/utils/src/mask.ts:144-150`
   - 问题：Date、Map、Set、Error 的自有可枚举属性为空。`track('x', { d: new Date(0) })` 上报 `{"d":{}}`。
   - 验收（P3）：出站 `props.d === '1970-01-01T00:00:00.000Z'`。
+  - 结果（2026-12-15）：验收全绿（`behaviorEnvelope.test.ts` 直接驱动出口函数）。utils 侧降级：Date → ISO 字符串、Error → `{ name, message, stack }`、Map/Set → 普通对象/数组（容量上限由后续遍历施加）、RegExp/URL → 字符串、其余（WeakMap、非法 Date、转换抛错）给 `'[unserializable]'`。core 侧 `sanitizeProps` 入缓冲前的 JSON 归一与 C-11 同一函数，放到第 5 组。
 - [ ] **C-13 独立形态 `reportCallback` 抛错未隔离**（对行）
   - 位置：`packages/web-performance/src/lib/createReporter.ts:39,44-49`
   - 验收：回调为 `vi.fn(() => { throw new Error('x') })`，`reporter(data, true)` 与空闲回调两条路径都不抛。
@@ -624,6 +630,7 @@ describe('P7 协议契约', () => {
 - [ ] **S-05 体积门禁**（实测：core 22073 B，预算 21446 B）
   - 位置：`.github/workflows/ci.yml` 无 size 步骤；`scripts/size-check.mjs:9` 的注释说 CI 会执行。
   - 验收：`pnpm size` 退出码 0；CI 有该步骤；注释与事实一致。
+  - 待定（2026-12-15）：脱敏修复（C-01/02/03/12）后 utils 为 7270 B / 预算 6762 B（修复前 6401 B，预算 = 2026-09-30 基线 ×1.2）。净增约 870 B gzip，键名表与线性扫描是刚性成本，已收紧过一轮（7420 → 7270）。预算规则是只降不增，未改动；需要决定：按新实测重定基线，还是接受门禁对 utils 判红。
 - [ ] **S-06 LICENSE 文件缺失**（对行）
   - 位置：`README.md:164` 链向不存在的 `LICENSE`。
   - 验收：仓库根有 MIT 的 `LICENSE`。
@@ -632,7 +639,7 @@ describe('P7 协议契约', () => {
 
 | 批次                | 条数 | 完成 |
 | ------------------- | ---- | ---- |
-| 批 1 正确性         | 23   | 0    |
+| 批 1 正确性         | 23   | 4    |
 | 批 2 传输与生命周期 | 7    | 0    |
 | 批 3 口径           | 7    | 0    |
 | 批 4 诊断力         | 9    | 0    |

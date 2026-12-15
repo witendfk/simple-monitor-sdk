@@ -13,7 +13,7 @@
 | 里程碑       | M0-M7 基础能力已落地；§3.3 收口（6/7）；M7.5 P1/P2/P3 完成（P3 含浏览器验收盘）；P5a/b/c 完成（性能 tabs+排行/概览密度/SourceMap 页/面包屑人话化）；**S1 手动能力完成待提交**；进行中**演示剧场**（Phase A 载体重构 → B 核心补强 → C 生产形态 → D 叙事） |
 | 测试         | 最近记录为 268 tests；CI 当前执行 typecheck×3 / lint / build / test / conformance，尚无 size 步骤        |
 | 需求基线     | [PRD](../PRD.md) v1.0.0；Web 核心产品为当前交付线，AI 与小程序不阻塞首发                                 |
-| 开放 P0      | SDK 侧 4 条（脱敏绕过、门面丢 score、性能重复上报、fetch 丢请求头）+ 服务端最小集 2 条，清单见 [SDK-BEST-PRACTICE](./SDK-BEST-PRACTICE.md)（2026-12-15 全仓评审；权限分离与隐私旁路已闭合的结论不变）                        |
+| 开放 P0      | SDK 侧 3 条（门面丢 score、性能重复上报、fetch 丢请求头；脱敏绕过已于 2026-12-15 修复）+ 服务端最小集 2 条，清单见 [SDK-BEST-PRACTICE](./SDK-BEST-PRACTICE.md)（2026-12-15 全仓评审；权限分离与隐私旁路已闭合的结论不变）                        |
 | npm 发布     | 搁置（注册被反滥用拦截，找他人账号；流程就绪见 PUBLISH.md）                                              |
 | 基础设施验证 | docker 环境已立（colima）：三容器 healthy，P1 接线 + P2 分表全链路绿；k6 已实测（2k/s p95 4.8ms 达标，5k/s 延迟优化进 4.3）                  |
 
@@ -77,7 +77,7 @@
 
 按产品目标记录实现偏差；优先级表示对隐私、数据可信度和宿主稳定性的影响，不表示当前要立即对外部署。以下每项修复后按 [ARCHITECTURE §7.3](../ARCHITECTURE.md) 复审并同步 PRD/SPEC 状态。
 
-- [x] **P0 信封隐私出口与服务端二次防线**（2026-10-10，d34cd0f）：utils 新增 `maskDeep`（嵌套出口脱敏：标识键/数值/布尔保留防误伤、敏感键名整值遮蔽、先 mask 后截断、幂等）与 `stripUrlQuery`；行为/API 信封出口 `sanitizeEgress`（PV/成功 API URL 剥 query、埋点 props 深度脱敏）+ 主信封 `buildEnvelope` 出口 maskDeep 兜底（perf detail / error 旁路字段，error.http.url 保持「遮蔽凭证、保留 query」原设计）；ingest 二次脱敏**先于指纹**（message/堆栈帧/面包屑/http/behavior/api/perf detail 全字段，跨 SDK 版本分组稳定），面包屑 512B、http 2KB 截断对齐 LIMITS。验收通过：手机号/JWT/带 token URL 经 track、data-track-props、PV、成功 API、性能 detail 上报后，网络载荷（BatchSender/IndexedDB 缓存同吃出口产物）与两种存储均无原值；服务端直收未脱敏合法信封不落原值。新增 19 条隐私回归。遗留：服务端 stack 总量截断（SPEC §3.3 偏差列）
+- [x] **P0 信封隐私出口与服务端二次防线**（2026-10-10，d34cd0f）：utils 新增 `maskDeep`（嵌套出口脱敏：标识键/数值/布尔保留防误伤、敏感键名整值遮蔽、先 mask 后截断、幂等）与 `stripUrlQuery`；行为/API 信封出口 `sanitizeEgress`（PV/成功 API URL 剥 query、埋点 props 深度脱敏）+ 主信封 `buildEnvelope` 出口 maskDeep 兜底（perf detail / error 旁路字段，error.http.url 保持「遮蔽凭证、保留 query」原设计）；ingest 二次脱敏**先于指纹**（message/堆栈帧/面包屑/http/behavior/api/perf detail 全字段，跨 SDK 版本分组稳定），面包屑 512B、http 2KB 截断对齐 LIMITS。验收通过：手机号/JWT/带 token URL 经 track、data-track-props、PV、成功 API、性能 detail 上报后，网络载荷（BatchSender/IndexedDB 缓存同吃出口产物）与两种存储均无原值；服务端直收未脱敏合法信封不落原值。新增 19 条隐私回归。遗留：服务端 stack 总量截断（SPEC §3.3 偏差列）。后记（2026-12-15）：「数值/布尔保留」「敏感键名」两条口径有漏（数值口令、数值手机号、JSON 引号形态、`@` 截断、键名覆盖窄、非普通对象塌成 `{}`），已按 [SDK-BEST-PRACTICE](./SDK-BEST-PRACTICE.md) C-01/02/03/12 修正，现行口径以 SPEC §3.4 隐私目标为准。
 - [x] **P1 行为通道离场发送**（2026-10-10，11d46f7）：BehaviorTracker 构造时绑定 hidden/pagehide → markLeaving（立即 beacon 排空）、visible/pageshow → markActive，与主通道同语义，空桩 `flushLeaving()` 删除；dwell 结算改显式 countSegment——hidden 转换结算刚结束的可见段、hidden 期 pagehide 贡献 0ms（后台停留不计入）、可见期直接关闭由 pagehide 兜底。修复过程发现并纠正 settle 的 dwellHidden 标志自咬尾巴（整段可见时长被算 0）。验收通过：不足 5s 关闭时 PV/track/成功 API/达阈 dwell 各进 beacon 一次；hidden 多秒后 pagehide 零新增；恢复可见继续发送不重复结算（jsdom 假时钟场景测试）
 - [x] **P1 CH 行为/API 明细完整性** → **[x] 随 M7.5 P2 分表闭环（2026-10-13）**：宽表通用列缺口由 behavior_events/api_events 明细列替代，`/api/behaviors` 与 Memory 形态经 behaviorDetailFields 同构映射 + equivalence 测试锁定一致
 - [x] **P1 beacon 大信封拆批**（2026-10-10，f63b2df）：删除「每段从事件数组起点截取」的 buildLeavingJson；改为按每个事件真实 UTF-8 字节精确装箱（信封上下文开销恒定可预算），每个事件恰好进入一个分片；判长 UTF-16 length → TextEncoder UTF-8 字节；分片逐片发送逐片记录结果，仅失败片入缓存（已接受分段不重放）。验收通过：9 条 CJK 大事件（UTF-16 约 23KB / UTF-8 约 68KB，旧实现不会拆）拆 ≥2 片、合并每事件恰好一次、单片 ≤64KB；前片成功后片失败仅失败片入库

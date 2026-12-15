@@ -57,6 +57,25 @@ describe('buildBehaviorEnvelope 出口兜底脱敏', () => {
     expect(s).toContain('[credential]')
   })
 
+  it('C-12 props 里的非普通对象不塌成 {}（与采集端 JSON 校验同口径）', () => {
+    const envelope = buildBehaviorEnvelope(ctx, [
+      {
+        kind: 'behavior',
+        behavior: {
+          behaviorType: 'track',
+          name: 'x',
+          props: { d: new Date(0), m: new Map([['k', 'v']]) },
+          from: 'api',
+        },
+      },
+    ])
+    const props = (envelope.events[0] as { behavior: { props: Record<string, unknown> } }).behavior
+      .props
+    expect(props.d).toBe('1970-01-01T00:00:00.000Z')
+    expect(props.m).toEqual({ k: 'v' })
+    expect(JSON.stringify(envelope.events)).not.toContain('{}')
+  })
+
   it('成功 API：url 剥 query，traceId/method/status/duration 保留', () => {
     const envelope = buildBehaviorEnvelope(ctx, [
       {
