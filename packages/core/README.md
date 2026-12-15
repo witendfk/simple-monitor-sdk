@@ -116,7 +116,8 @@ try {
 
 ## 可靠性与隐私边界（2026-09-30 复审，同日修复后更新）
 
-- 离场使用 `sendBeacon` 尽力发送，不能保证送达；IndexedDB 缓存重放已改为**确认服务端 2xx 才删除**对应信封，网络失败/非 2xx 保留待下轮（`src/idbCache.ts` drain/deleteById、`src/batchSender.ts` replay）——堆积由上限 50 条（丢最老）与 3 天过期兜底，不会无限增长。
+- 离场使用 `sendBeacon` 尽力发送，不能保证送达；IndexedDB 缓存重放已改为**确认服务端 2xx 才删除**对应信封，网络失败/非 2xx 保留待下轮（`src/idbCache.ts` drain/deleteById、`src/batchSender.ts` replay）——堆积由上限 50 条（丢最老）与 3 天过期兜底，不会无限增长。错误/性能通道与行为通道共用一份缓存，重放按页面单飞，`online` 不会让同一条缓存发两遍。
+- 离场时按 dsn 逐组投递（多个上报地址各发各的 beacon）；`destroy()` 之后不再有任何发送行为：在途重试停止、不落缓存、`online` 不再触发重放。
 - 错误事件的 `message`/`name`/堆栈帧 URL/HTTP 文本已在信封出口统一脱敏（先 mask 后按协议上限截断，`src/envelope.ts`）。
 
 开放风险与验收条件见 [docs/tasks/CURRENT.md](../../docs/tasks/CURRENT.md)。

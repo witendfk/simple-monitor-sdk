@@ -519,9 +519,9 @@ export class TransportData implements ITransportData {
     await this.sender.flushAll()
   }
 
-  /** 销毁上报通道：丢弃缓冲、清掉定时器——销毁后不再有任何发送行为 */
+  /** 销毁上报通道：丢弃缓冲、停掉重试与重放、摘掉 online 监听——销毁后不再有任何发送行为 */
   destroy(): void {
-    this.sender.reset()
+    this.sender.destroy()
     this.queue.clear()
   }
 

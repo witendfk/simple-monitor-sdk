@@ -2,7 +2,7 @@
   "updatedAt": "2026-12-15",
   "limits": {
     "browser": 7312,
-    "core": 22496,
+    "core": 23120,
     "protocol": 3808,
     "react": 912,
     "shared": 224,

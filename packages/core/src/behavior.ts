@@ -180,7 +180,7 @@ export class BehaviorTracker {
 
   destroy(): void {
     this.destroyed = true
-    this.sender.reset()
+    this.sender.destroy()
   }
 }
 

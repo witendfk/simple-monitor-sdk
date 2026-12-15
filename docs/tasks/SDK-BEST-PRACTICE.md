@@ -553,19 +553,24 @@ describe('P7 协议契约', () => {
 
 补齐「不丢」的最后几块。
 
-- [ ] **L-01 `online` 重放双实例重复**（实测：2 条缓存发 4 次）
+- [x] **L-01 `online` 重放双实例重复**（实测：2 条缓存发 4 次）
   - 位置：`packages/core/src/batchSender.ts:67-71`、`packages/core/src/idbCache.ts:117-130`
   - 问题：两个 `BatchSender`（`transportData.ts:111`、`behavior.ts:64`）各自监听 `online`，`drain()` 是 `getAll()` 不认领。
   - 修复：只由一个 sender 监听，或 `replay` 加单飞锁。
   - 验收（P2）：两个 sender 注入同一个 `FakeCache`，`save` 2 条后 `window.dispatchEvent(new Event('online'))`，fetch 恰好 2 次。
-- [ ] **L-02 多 DSN 离场合并错投**（实测：只发 1 个 beacon）
+  - 结果（2026-12-15）：验收全绿（修复前实测 2 条缓存发 4 次）。选的是单飞锁，锁按**缓存实例**计（`WeakMap`），`replay()` 进行中再来 `online` 也不叠加。只加锁不够：两个 sender 原来各 `new EnvelopeCache()`，是两个实例指向同一个 IndexedDB，锁不住——默认缓存改成页面级共享的一个实例。各 sender 自己注入缓存的场景（测试、多实例各自一份缓存）互不阻塞，有回归用例盯着别锁得过宽。
+  - 没选「只由一个 sender 监听」：那个 sender 一旦先被销毁，剩下那个就再也收不到 `online`；锁的方案里监听仍然各挂各的，谁的都行。
+- [x] **L-02 多 DSN 离场合并错投**（实测：只发 1 个 beacon）
   - 位置：`packages/core/src/batchSender.ts:119-122`、`packages/core/src/transportData.ts:162`
   - 问题：`markLeaving` 把全组 flatten，`buildEnvelopeFor` 返回 `dsn: payloads[0].dsn`。
   - 验收（P2）：`vi.stubGlobal('navigator', { sendBeacon: beacon })`，向 `http://a/report`、`http://b/report` 各 add 1 条后 `markLeaving()`，beacon 2 次，URL 分别是 a 和 b。
-- [ ] **L-03 `destroy` 做诚实**（对行）
+  - 结果（2026-12-15）：验收全绿（修复前实测只发 1 个 beacon）。`markLeaving` 改为按 dsn 逐组调 `flush`——离场态的逐组分支本来就有，只是没人走。`buildEnvelope` 的契约写明「调用时载荷一定同属一个 dsn」，用例同时断言每次组装信封的载荷不含别的 dsn。同一个 dsn 的多条事件离场仍合并成一个信封（回归）。
+- [x] **L-03 `destroy` 做诚实**（对行）
   - 位置：`packages/core/src/batchSender.ts:414-417`（`reset` 只清定时器和缓冲）、`packages/core/src/client.ts:221-230`
   - 问题：在途重试继续跑并落缓存；`online` 监听不移除，destroy 后仍会触发重放。与 `transportData.ts:555`、`client.ts:228` 的注释「销毁后不再有任何发送行为」不符。
   - 验收（P2/P3）：fetch 一直 500，`destroy()` 后推进 60 秒，fetch 调用次数不再增加；destroy 后 dispatch `online`，fetch 不增加。
+  - 结果（2026-12-15）：验收全绿（修复前实测销毁后重试跑到耗尽、共 3 次请求）。`BatchSender` 新增 `destroy()`：置停用标志、清缓冲、摘 `online` 监听；重试循环在每个尝试点、重放循环在每条缓存前都看停用标志，销毁后不再落缓存（落了缓存等于下次页面加载还会发出去）。入队、离场、恢复活跃同样停。`TransportData` 与 `BehaviorTracker` 的 `destroy` 改调它；`reset()` 保留为「只清缓冲、不停用」，给测试用。
+  - 没动的部分：`bindLifecycle` 挂的 `pagehide` / `pageshow` / `visibilitychange` 监听仍在（一页一 client 的既定声明），销毁后它们触发的 `markLeaving` / `markActive` 都是 no-op。
 - [ ] **L-04 补 `flush()`，门面补齐导出**（对行）
   - 位置：`packages/web/src/index.ts:21-35`
   - 问题：门面不导出 `destroy`、`flush`、`track`、`time`。`client` 上没有 `flush`。
@@ -676,11 +681,12 @@ describe('P7 协议契约', () => {
     - CI 在 build 之后执行 `pnpm size`；失败消息给出瘦身与显式上调两条路。
   - 量纲没动（发布产物入口的 gzip 字节），所有历史数字仍可比。
   - 脚本有用例（`test/scripts/sizeCheck.test.ts`，15 条）：它进了 CI，自己的 bug 会拦住所有提交。写用例时抓到一个缺陷——`packages` 目录不存在时脚本直接抛 ENOENT。
-  - 现行限值见 `scripts/size-budget.json`（合计 56536 B，12 入口）。未做的后续：core 是最大的包（22054 B），值得单独看一轮有没有可瘦的依赖或死代码——这是优化工作，不属于门禁本身。
+  - 现行限值见 `scripts/size-budget.json`（合计 57138 B，12 入口）。未做的后续：core 是最大的包（22656 B），值得单独看一轮有没有可瘦的依赖或死代码——这是优化工作，不属于门禁本身。
   - 第一次显式上调（批 1 第 4 组）：browser 实测 6878 → 7101 B（+223 B；取消留痕、fetch 请求头来源、抛出值规范化都是必要代码，可合并的重复已合并），限值 7024 → 7248，按脚本自己的余量规则算。
   - 更正（批 1 第 5 组）：第 4 组曾在这里写「protocol（16 B）与 web（48 B）的限值比现行实测偏松，合计 64 B」，那是心算余量规则得出的错结论。用脚本的 `computeLimit` 复算，两条的现限值正是规则对当前实测给出的值，并没有偏松。限值该不该动，一律以 `computeLimit` 的输出为准。
   - 随 C-23 收紧（批 1 第 5 组，只降不升）：`shared` 624 → 224（实测 145 B）、`types` 2192 → 2080（实测 2011 B）、`core` 22528 → 22496（实测 22043 B）。`web-performance` 实测涨 41 B（reportCallback 抛错隔离），仍在现限值内，限值不动。
   - 第二次显式上调（批 1 第 6 组）：browser 7248 → 7312（实测 7161 B）、utils 7456 → 7584（实测 7425 B），均按 `computeLimit` 计算。增长来自本组的路由判定、PV url 出口策略、白屏调度。门禁当时是绿的，但两个包的余量掉到 87 B / 31 B，低于规则设计的噪声范围，不回调的话下次 CI 差几十字节就会误报。
+  - 第三次显式上调（批 2 第 1 组）：core 22496 → 23120（实测 22656 B），按 `computeLimit` 计算。增长 602 B 全在 `batchSender.ts` 一段（用 HEAD 版本的实际构建逐段比对过），对应 L-01 / L-03 新增的 38 行生命周期代码；产物未压缩标识符，每行约 16 B。逐处停用检查各守一个尝试点，可省的只有两三处防御性冗余（约 30 B），没有为此动刀。
 - [ ] **S-06 LICENSE 文件缺失**（对行）
   - 位置：`README.md:164` 链向不存在的 `LICENSE`。
   - 验收：仓库根有 MIT 的 `LICENSE`。
@@ -690,7 +696,7 @@ describe('P7 协议契约', () => {
 | 批次                | 条数 | 完成 |
 | ------------------- | ---- | ---- |
 | 批 1 正确性         | 23   | 23   |
-| 批 2 传输与生命周期 | 7    | 0    |
+| 批 2 传输与生命周期 | 7    | 3    |
 | 批 3 口径           | 7    | 0    |
 | 批 4 诊断力         | 9    | 0    |
 | 服务端与门禁最小集  | 6    | 1    |

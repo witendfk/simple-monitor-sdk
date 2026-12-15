@@ -40,7 +40,10 @@ const BEACON_MAX_BYTES = 64 * 1024
 export type ChannelState = 'active' | 'leaving'
 
 export interface BatchSenderDeps {
-  /** 由 TransportData 提供自身状态组装信封（auth/session/context/事件转换） */
+  /**
+   * 由 TransportData 提供自身状态组装信封（auth/session/context/事件转换）。
+   * 调用时 payloads 一定同属一个 dsn：离场、定量、定时都是按组 flush，目的地址取自组内第一条。
+   */
   buildEnvelope: (
     payloads: Array<{ dsn: string; data: any }>
   ) => { dsn: string; envelope: TransportEnvelope } | null
@@ -48,9 +51,25 @@ export interface BatchSenderDeps {
   beforeSend?: (envelope: TransportEnvelope, dsn: string) => string | false | void
   /** 发送结果回调（观测/测试用） */
   onSendResult?: (ok: boolean, dsn: string, eventCount: number) => void
-  /** 离线缓存（可注入替身；缺省 IndexedDB 实现，node/SSR 自动 no-op） */
+  /** 离线缓存（可注入替身；缺省是页面级共享的 IndexedDB 实现，node/SSR 自动 no-op） */
   cache?: EnvelopeCache
 }
+
+/**
+ * 页面级共享的默认离线缓存。错误/性能通道与行为通道各有一个 sender，落的是同一个 IndexedDB
+ * 存储；各建各的缓存实例的话，下面的重放单飞锁就锁不住（锁按缓存实例计），同一条缓存会发两遍。
+ */
+let sharedCache: EnvelopeCache | null = null
+function getDefaultCache(): EnvelopeCache {
+  sharedCache ??= new EnvelopeCache()
+  return sharedCache
+}
+
+/**
+ * 重放单飞锁（按缓存实例）：online 事件会被每个 sender 各听一次，重放进行中再来事件也不叠加——
+ * drain() 是「取全部」不认领，并发重放会把同一条缓存发多遍。
+ */
+const replayInFlight = new WeakMap<EnvelopeCache, Promise<void>>()
 
 export class BatchSender {
   private state: ChannelState = 'active'
@@ -60,15 +79,19 @@ export class BatchSender {
   /** 进行中的 flush（防并发重复发送同一组） */
   private inFlight = new Set<string>()
   private readonly cache: EnvelopeCache
+  /** destroy 后不再有任何发送行为：入队、重试、重放、离场全部停 */
+  private destroyed = false
 
   constructor(private readonly deps: BatchSenderDeps) {
-    this.cache = deps.cache ?? new EnvelopeCache()
-    // 网络恢复即时重放离线缓存（ADR-8 增补 7：不等下次页面加载）
+    this.cache = deps.cache ?? getDefaultCache()
+    // 网络恢复即时重放离线缓存（ADR-8 增补 7：不等下次页面加载）；destroy 时摘除
     if (typeof window !== 'undefined') {
-      window.addEventListener('online', () => {
-        void this.replay()
-      })
+      window.addEventListener('online', this.handleOnline)
     }
+  }
+
+  private readonly handleOnline = (): void => {
+    void this.replay()
   }
 
   /** 当前通道状态（测试观测用） */
@@ -87,7 +110,7 @@ export class BatchSender {
    * 入队一条已就绪的载荷。leaving 状态下直接同步走 beacon。
    */
   add(dsn: string, data: any): void {
-    if (!dsn) return
+    if (!dsn || this.destroyed) return
     if (this.state === 'leaving') {
       this.flushLeaving([{ dsn, data }])
       return
@@ -113,19 +136,19 @@ export class BatchSender {
     this.scheduleTimer()
   }
 
-  /** 通道进入离场：立即同步 flush（beacon），不再缓冲 */
+  /** 通道进入离场：立即同步 flush（beacon），不再缓冲。按 dsn 逐组发 */
   markLeaving(): void {
-    if (this.state === 'leaving') return
+    if (this.state === 'leaving' || this.destroyed) return
     this.state = 'leaving'
     this.clearTimer()
-    const all: Array<{ dsn: string; data: any }> = []
-    this.groups.forEach((g) => all.push(...g))
-    this.groups.clear()
-    this.flushLeaving(all)
+    // 逐组发：信封的目的地址取自组内第一条，把多个 dsn 的缓冲摊成一批会让 B 组的事件投到
+    // A 的地址，而且只发得出一个 beacon。flush 在离场态走的是同步的 beacon 分支
+    for (const dsn of [...this.groups.keys()]) void this.flush(dsn)
   }
 
   /** 通道恢复活跃（pageshow/visible：复位旧版粘滞 bug 的正确形态） */
   markActive(): void {
+    if (this.destroyed) return
     this.state = 'active'
   }
 
@@ -146,12 +169,14 @@ export class BatchSender {
 
   /** 立即 flush 全部组（定时器到期 / 测试 / destroy 前） */
   async flushAll(): Promise<void> {
+    if (this.destroyed) return
     const dsns = [...this.groups.keys()]
     await Promise.all(dsns.map((dsn) => this.flush(dsn)))
   }
 
   /** flush 指定组：组装信封 → 发送（fetch + 重试 + 离库兜底） */
   async flush(dsn: string): Promise<void> {
+    if (this.destroyed) return
     if (this.state === 'leaving') {
       const group = this.groups.get(dsn)
       if (group) {
@@ -341,6 +366,8 @@ export class BatchSender {
     let attempt = 0
     let backoff = BACKOFF_BASE_MS
     while (attempt < MAX_ATTEMPTS) {
+      // destroy 后不再发起下一次尝试（在退避等待中被销毁的情况）
+      if (this.destroyed) return
       attempt += 1
       try {
         const res = await fetch(url as string, {
@@ -380,7 +407,8 @@ export class BatchSender {
         backoff *= 2
       }
     }
-    // 重试耗尽：落库待重放
+    // 重试耗尽：落库待重放。destroy 后不落——落了缓存就等于下次页面加载还会发出去
+    if (this.destroyed) return
     await this.cache.save(String(url), json)
     this.deps.onSendResult?.(false, dsn, payloads.length)
   }
@@ -389,8 +417,23 @@ export class BatchSender {
    * 启动时重放离线缓存：确认 2xx 才删除对应条目，网络失败/非 2xx 保留待下轮
    * （§3.8 P1：旧实现取走即删，重放失败即丢信封）。堆积由缓存上限（50 条丢最老）
    * 与过期（3 天）兜底，不因失败保留而无限增长。
+   *
+   * 单飞（按缓存实例）：每个 sender 都监听 online，不锁的话同一个存储会被各重放一遍；
+   * 重放进行中再来 online 也不叠加。
    */
   async replay(): Promise<void> {
+    if (this.destroyed) return
+    const running = replayInFlight.get(this.cache)
+    if (running) return running
+    const run = this.replayCached().finally(() => {
+      replayInFlight.delete(this.cache)
+    })
+    replayInFlight.set(this.cache, run)
+    return run
+  }
+
+  /** 重放的执行体（在单飞锁内） */
+  private async replayCached(): Promise<void> {
     let cached: Array<CachedEnvelope & { id: number }>
     try {
       cached = await this.cache.drain()
@@ -398,6 +441,8 @@ export class BatchSender {
       return /* 缓存不可用 */
     }
     for (const item of cached) {
+      // destroy 后剩余缓存不再发送：留在缓存里，等下次页面加载
+      if (this.destroyed) return
       try {
         const res = await fetch(item.dsn, {
           method: 'POST',
@@ -420,10 +465,23 @@ export class BatchSender {
     }
   }
 
-  /** 测试与销毁用：丢弃缓冲 */
+  /** 丢弃缓冲、清掉定时器（测试用）。不停用：之后仍可入队发送；要彻底停用用 destroy */
   reset(): void {
     this.clearTimer()
     this.groups.clear()
+  }
+
+  /**
+   * 销毁：丢弃缓冲、摘掉 online 监听，之后不再有任何发送行为。
+   * 只清缓冲挡不住这些：在途的重试会继续跑到耗尽并落缓存（落了缓存就等于下次页面加载还会
+   * 发出去），online 一来缓存照样被重放。所以重试与重放在每个尝试点都看停用标志。
+   */
+  destroy(): void {
+    this.destroyed = true
+    this.reset()
+    if (typeof window !== 'undefined') {
+      window.removeEventListener('online', this.handleOnline)
+    }
   }
 }
 

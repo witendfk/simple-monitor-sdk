@@ -228,7 +228,7 @@ export class MonitorClient {
     this.registry.clear()
     this.breadcrumb.clear()
     this.flags.clear()
-    // 丢弃批量缓冲并清掉 flush 定时器：销毁后不再有任何发送行为
+    // 停掉两个发送器：缓冲、在途重试、离线重放、online 监听一并了结——销毁后不再有任何发送行为
     this.transport.destroy()
     this.behavior.destroy()
   }
