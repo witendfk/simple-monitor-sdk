@@ -297,11 +297,28 @@ export function fetchReplace(client: MonitorClient): void {
  */
 const SAMPLE_READ_MAX_BYTES = 4096
 
+/**
+ * 采样的克隆体必须与原响应同生共死。
+ * Node 的 fetch（undici）给每个 Response 的内部对象登记了 FinalizationRegistry：对象被回收时，
+ * 若它登记的那条流「未上锁、未读取」就直接取消。res.clone() 把这个登记挂在克隆体上，指向的
+ * 却是留在原响应里的那条分支——克隆体被回收，业务还没开始读的原响应就被取消（随后读会报
+ * Body is unusable）。克隆体没人持有的话下一轮 GC 就会被回收，所以以原响应为键持有它：
+ * 原响应活着它就活着，两边都被丢弃时才一起回收、流照常释放。
+ */
+const sampleClones = new WeakMap<Response, Response>()
+
+/** 取一个与原响应同寿命的采样克隆体 */
+function cloneForSample(res: Response): Response {
+  const clone = res.clone()
+  sampleClones.set(res, clone)
+  return clone
+}
+
 async function readBoundedSample(res: Response, consume: (text: string) => void): Promise<void> {
-  const reader = res.clone().body?.getReader?.()
+  const reader = cloneForSample(res).body?.getReader?.()
   if (!reader) {
     // 无 body 流可读的极端环境：退化全量读（此时不存在可增长的流）
-    consume(interceptStr(mask(await res.clone().text()), 2048))
+    consume(interceptStr(mask(await cloneForSample(res).text()), 2048))
     return
   }
   const decoder = new TextDecoder('utf-8')

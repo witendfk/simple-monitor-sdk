@@ -66,7 +66,7 @@
 | **JS 运行时错误**      | 全局捕获 Error/TypeError/ReferenceError 等                                                                                  | ✅                            |
 | **Promise 未处理拒绝** | unhandledrejection 事件捕获                                                                                                 | ✅                            |
 | **静态资源加载错误**   | script/style/image/media 失败；拆 resource_kind（script/image/css/media/other）                                             | ✅（分类 2026-10-09）         |
-| **HTTP 请求异常**      | 4xx/5xx/网络错误，附 method/url/status/elapsedTime/traceId；响应体安全采样（2048 截断 + 脱敏）                              | ✅                            |
+| **HTTP 请求异常**      | 4xx/5xx/网络错误，附 method/url/status/elapsedTime/traceId；响应体安全采样（2048 截断 + 脱敏；克隆体与原响应同寿命）        | ✅                            |
 | **框架错误**           | Vue errorHandler / React ErrorBoundary，组件名解析（React 18 兼容）                                                         | ✅                            |
 | **白屏检测**           | load 后 2 秒 16 点视口采样（elementsFromPoint），命中全空判定白屏 → 独立错误事件；init 晚于 load 时从 init 起算                                  | ✅                            |
 | **指纹与去重**         | SDK 侧 message 级 errorId 流量去重；服务端 fingerprint（type+message+堆栈首帧 url:line:col）分组，流量粗/分析细             | ✅                            |

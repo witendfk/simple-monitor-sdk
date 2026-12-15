@@ -39,6 +39,7 @@ init({
 - **防自循环**：SDK 自身的 `/report` 被 `isSdkTransportUrl` 拦截
 - **flag 幂等**：重复 init 不重复打补丁
 - **钩子 try-catch**：单点失败不阻断主链路
+- **采样不伤原响应**：响应体采样用的克隆体与原响应同寿命。Node 自带的 fetch（undici）会在克隆体被回收时取消原响应里那条分支，业务晚读的响应会因此失效（C-24）；以原响应为键持有克隆体后不再发生，原响应被丢弃时两边一起回收
 - **silentXxx 开关**：`silentError` / `silentXhr` / `silentFetch` / `silentConsole` / `silentDom` / `silentHistory` / `silentUnhandledrejection`
 
 ## API
