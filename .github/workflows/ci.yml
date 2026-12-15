@@ -26,6 +26,9 @@ jobs:
       - run: pnpm --filter @simple-monitor/dashboard typecheck
       - run: pnpm lint:ci
       - run: pnpm build
+      # 体积门禁：各发布入口 gzip vs scripts/size-budget.json 的限值。
+      # 超限二选一——瘦身，或 pnpm size --update 重写限值并在提交说明里写明原因
+      - run: pnpm size
       # server typecheck 消费 protocol 的构建产物（.d.ts 经 node_modules 链接解析；
       # server tsconfig 无 paths 源码映射，rootDir 限定 apps/server）——顺序不可前移，
       # 2874b50 曾因前移在 CI 无 dist 环境断裂（本地有 dist 掩盖，本地绿 ≠ CI 绿）

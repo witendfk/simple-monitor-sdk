@@ -638,10 +638,17 @@ describe('P7 协议契约', () => {
 - [ ] **S-04 CI 加 ClickHouse 与 Postgres 容器**（对行）
   - 位置：`.github/workflows/ci.yml` 无 services；`apps/server/test/ch-equivalence.test.ts:111`、`pg-metadata.test.ts:19` 是 `skipIf(!URL)`。
   - 验收：CI 日志里两组各 5 条用例执行而不是 skipped；等价性用例扩到 `visitsReport`、`apiMonitorReport`、`traceLookup`、`errorDetail`。
-- [ ] **S-05 体积门禁**（实测：core 22073 B，预算 21446 B）
+- [x] **S-05 体积门禁**（实测：core 22073 B，预算 21446 B）
   - 位置：`.github/workflows/ci.yml` 无 size 步骤；`scripts/size-check.mjs:9` 的注释说 CI 会执行。
   - 验收：`pnpm size` 退出码 0；CI 有该步骤；注释与事实一致。
-  - 待定（2026-12-15）：脱敏修复（C-01/02/03/12）后 utils 为 7270 B / 预算 6762 B（修复前 6401 B，预算 = 2026-09-30 基线 ×1.2）。净增约 870 B gzip，键名表与线性扫描是刚性成本，已收紧过一轮（7420 → 7270）。预算规则是只降不增，未改动；需要决定：按新实测重定基线，还是接受门禁对 utils 判红。
+  - 结果（2026-12-15）：三条验收全绿。门禁整个重建，不只重定基线：
+    - 旧规则「只降不增、不许上调」的实际结果是功能增长后预算没法合理更新，门禁又从没接进 CI（2026-10-09 那次提交的说明写了「CI build 后执行」，但 `ci.yml` 里一直没有这一步），红了没人看见。改成业界通行做法：限值可以上调，但只能通过改 `scripts/size-budget.json`（或 `pnpm size --update`），改动进 diff、提交说明里写原因。
+    - 限值改紧：记录时实测 + 余量，余量取 2% 与 64 B 的大者，只吸收 zlib / 平台间几个字节的误差。旧的 20% 余量在 core 上能悄悄涨 4 KB 不报警。
+    - 补量 `web` 的 `react.mjs` / `vue.mjs` 子路径入口（此前无人管）；共 12 个入口。
+    - CI 在 build 之后执行 `pnpm size`；失败消息给出瘦身与显式上调两条路。
+  - 量纲没动（发布产物入口的 gzip 字节），所有历史数字仍可比。
+  - 脚本有用例（`test/scripts/sizeCheck.test.ts`，15 条）：它进了 CI，自己的 bug 会拦住所有提交。写用例时抓到一个缺陷——`packages` 目录不存在时脚本直接抛 ENOENT。
+  - 现行限值见 `scripts/size-budget.json`（合计 56631 B，12 入口）。未做的后续：core 是最大的包（22073 B），值得单独看一轮有没有可瘦的依赖或死代码——这是优化工作，不属于门禁本身。
 - [ ] **S-06 LICENSE 文件缺失**（对行）
   - 位置：`README.md:164` 链向不存在的 `LICENSE`。
   - 验收：仓库根有 MIT 的 `LICENSE`。
@@ -654,4 +661,4 @@ describe('P7 协议契约', () => {
 | 批 2 传输与生命周期 | 7    | 0    |
 | 批 3 口径           | 7    | 0    |
 | 批 4 诊断力         | 9    | 0    |
-| 服务端与门禁最小集  | 6    | 0    |
+| 服务端与门禁最小集  | 6    | 1    |

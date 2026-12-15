@@ -123,7 +123,7 @@ Vite + React + ECharts 自建（ADR-5）。现有视图：概览（统计卡 + T
 
 ### 7.2 CI 门禁
 
-三段 typecheck（packages/server/dashboard）→ lint:ci（error=0，warning 基线只减不增）→ build → test；独立 conformance job（Chromium，oracle 偏差断言）。十包 gzip 预算脚本已写好，但 CI 尚未调用 `pnpm size`；浏览器矩阵、真实 Redis/CH 故障集成、codecov 未落地。
+三段 typecheck（packages/server/dashboard）→ lint:ci（error=0，warning 基线只减不增）→ build → size → test；独立 conformance job（Chromium，oracle 偏差断言）。**体积门禁**（2026-12-15 接入）：各发布入口 `packages/<pkg>/dist/*.mjs` 的 gzip 字节数 vs `scripts/size-budget.json` 的限值；限值 = 记录时实测 + 余量（2% 与 64 B 取大，只吸收度量误差），超限即红。限值可以上调，但只能通过改这个文件（或 `pnpm size --update`）——改动进 diff，提交说明里写原因。浏览器矩阵、真实 Redis/CH 故障集成、codecov 未落地。
 
 ### 7.3 修复与复审 SOP（问题修复一律五步）
 

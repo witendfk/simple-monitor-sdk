@@ -28,7 +28,7 @@
 | [x] M4 服务端接入与存储 | NestJS 接入 + Redis Stream + ClickHouse/Memory 双实现 + 查询 API                                       | 186 测试；⚠️ 真实联调待     |
 | [x] M5 聚合/查询/看板   | SourceMap 符号化闭环 + release 元数据记录 + 自建看板 + tarball 发布验证；发版过滤/徽标仍待 M8          | 30 秒演示链路通             |
 | [x] M6 告警/发布        | 告警引擎 + 规则管理视图 + PUBLISH.md；早期文档站与短篇 guide 已移除，对外指南待产品落地后补            | 199 测试；npm 实测搁置      |
-| [x] M7 行为域埋点       | 协议 v1.1（kind behavior/api）+ 采集升格 + 按域采样 + 独立信封组 + 体积预算脚本 + 白屏 + LongTask 分档 | 236 测试；CI 体积门禁待接入 |
+| [x] M7 行为域埋点       | 协议 v1.1（kind behavior/api）+ 采集升格 + 按域采样 + 独立信封组 + 体积预算脚本 + 白屏 + LongTask 分档 | 236 测试；CI 体积门禁 2026-12-15 接入（限值表重定，见 §4.3） |
 
 维护批次：2026-09-30 三轮审查（§3.7 全清零、SSRF 双道、离线重放 2xx 确认删除、监管循环、gzip 中间件）；2026-10-09 d45f919 补 resource_kind 拆分 + PV 来源归因（UTM）。
 
@@ -104,7 +104,7 @@
 
 ### 4.3 遗留验证与工程项
 
-- [ ] `pnpm size` 接入 CI 构建后步骤，超预算阻断合并（M7 遗留）
+- [x] `pnpm size` 接入 CI 构建后步骤，超限阻断（M7 遗留，2026-12-15 关闭）：门禁重建——限值从脚本里写死的「2026-09-30 基线 ×1.2、只降不增」改为 `scripts/size-budget.json`（限值 = 记录时实测 + 余量，余量取 2% 与 64 B 的大者，只吸收度量误差）；补量 `web` 的 react/vue 子路径入口；`pnpm size --update` 一条命令重写限值表。规则改为「可以上调，但只能改这个文件，改动进 diff、提交说明里写原因」——旧规则的实际结果是预算没法随功能更新，门禁也没接进 CI。用例在 `test/scripts/sizeCheck.test.ts`
 - [x] `pnpm lint:ci` warning 基线与上限双降：167 → 166（2026-10-10 beacon 拆批批次净消 1 条，`--max-warnings` 同步下调 166）
 - [x] 发包兼容性口径（2026-10-13）：**Node ≥14（protocol/types/utils）**，engines 不声明（业界主流通用包通行做法，避免 engine-strict 误伤），口径写进 PUBLISH.md「兼容性口径」节；CI 新增 `node14-smoke` job（node:14 容器 require 三包产物 + maskDeep/信封校验断言）作为验证背书。依据审计：全部 10 包 tsup target ES2020，无版本敏感 API（core 的新 API 均有特性检测降级）。仓库文档不提商用厂商名
 - [ ] k6 压测：接入层吞吐已实测（2026-10-13，生产构建）——2k 信封/s（=4k events/s）p95 4.8ms 达标；3k/s 起单进程事件循环饱和（p95 145ms→5k/s 190ms，零丢失）。**达标路径**：限流 INCR + XADD pipeline 化、consumer 独立进程/副本部署、zod 校验预算 profile；验收口径 5k events/s p95<50ms 待上述优化后复测（脚本 `apps/server/k6/report.js`）

@@ -28,6 +28,7 @@
     "demo:full": "pnpm --filter @simple-monitor/server dev & sleep 2 && pnpm demo",
     "pack:all": "node scripts/pack-all.mjs",
     "size": "node scripts/size-check.mjs",
+    "size:update": "node scripts/size-check.mjs --update",
     "build:protocol": "pnpm --filter @simple-monitor/protocol build"
   },
   "devDependencies": {
