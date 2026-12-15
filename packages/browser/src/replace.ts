@@ -98,6 +98,10 @@ export function xhrReplace(client: MonitorClient): void {
         const method = args[0]
         const rawUrl = args[1]
         const urlStr = typeof rawUrl === 'string' ? rawUrl : String(rawUrl ?? '')
+        // 先调原生 open，再重置记录：规范规定对进行中的请求调用 open() 等同 abort()，
+        // 它会在原生 open 内部同步派发 abort / loadend。这组事件属于上一个请求，必须让它读到
+        // 上一个 monitor_xhr；先重置的话会把新请求误标成「已取消」，新请求完成后不被采集
+        originalOpen.apply(this, args)
         this.monitor_xhr = {
           type: HttpTypes.XHR,
           method,
@@ -106,7 +110,6 @@ export function xhrReplace(client: MonitorClient): void {
           traceId: undefined as unknown as string,
           isSdkUrl: client.transport.isSdkTransportUrl(urlStr),
         }
-        originalOpen.apply(this, args)
         if (!this.monitor_xhr.isSdkUrl) {
           try {
             client.options.resolveTraceId(urlStr, (fieldName, traceId) => {
@@ -126,16 +129,34 @@ export function xhrReplace(client: MonitorClient): void {
     (originalSend) =>
       function (this: MonitorXMLHttpRequest, ...args: any[]): void {
         const monitorXhr = this.monitor_xhr
-        if (monitorXhr) {
-          const body = args[0]
-          monitorXhr.reqData = typeof body === 'string' ? interceptStr(mask(body), 2048) : ''
-          this.addEventListener('readystatechange', () => {
-            if (this.readyState === 4) {
-              completeXhr(this, client)
-            }
+        if (!monitorXhr) {
+          originalSend.apply(this, args)
+          return
+        }
+        const body = args[0]
+        monitorXhr.reqData = sanitizeReqData(body)
+
+        // 完成监听触发即摘除（loadend + once）。旧实现每次 send 都挂一个 readystatechange 且从不摘除：
+        // 业务复用 XHR 实例（连接池、重试封装）时监听器逐次累积，第 N 次请求会被采集 N 次
+        const onLoadEnd = (): void => completeXhr(this, client)
+        this.addEventListener('loadend', onLoadEnd, { once: true })
+
+        // 业务主动 abort() 不是失败：打标，handler 据此只留面包屑不上报。监听每个实例只挂一次
+        // （不是每次 send），复用的实例上同样不累积
+        if (!this.monitor_abort_bound) {
+          this.monitor_abort_bound = true
+          this.addEventListener('abort', () => {
+            if (this.monitor_xhr) this.monitor_xhr.aborted = true
           })
         }
-        originalSend.apply(this, args)
+
+        try {
+          originalSend.apply(this, args)
+        } catch (error) {
+          // send 同步抛错（InvalidStateError 等）：摘掉刚挂的监听器，不留悬空引用到下一次请求；异常原样抛回
+          this.removeEventListener('loadend', onLoadEnd)
+          throw error
+        }
       }
   )
 }
@@ -157,7 +178,7 @@ function safeResponseText(xhr: XMLHttpRequest): string {
   }
 }
 
-/** XHR 完成时补全 status/耗时/响应体，按 isSdkUrl 与静默开关决定是否分发。 */
+/** XHR 完成时补全 status/耗时/响应体，按 isSdkUrl / 静默开关决定是否分发（aborted 标记随数据交给 handler）。 */
 function completeXhr(xhr: MonitorXMLHttpRequest, client: MonitorClient): void {
   try {
     const monitorXhr = xhr.monitor_xhr
@@ -175,7 +196,7 @@ function completeXhr(xhr: MonitorXMLHttpRequest, client: MonitorClient): void {
 }
 
 /**
- * 请求体脱敏统一出口：成功/失败两条采集分支共用同一函数，
+ * 请求体脱敏统一出口：XHR 与 fetch 共用同一函数，
  * 防止复制漂移再次漏掉 mask（隐私纪律：HTTP body 入信封前必脱敏+截断）。
  */
 function sanitizeReqData(body: unknown): string {
@@ -213,7 +234,10 @@ export function fetchReplace(client: MonitorClient): void {
         try {
           client.options.resolveTraceId(url, (fieldName, tid) => {
             traceId = tid
-            const headers = new Headers(init?.headers)
+            // 请求头来源与 fetch 规范一致：init 给了 headers 就以它为准，否则取 Request 自带的。
+            // 旧实现只读 init?.headers——fetch(Request) 时它是空的，注入追踪头等于把业务设置的
+            // Content-Type / Authorization 整体替换掉，带凭证的请求变成无凭证请求
+            const headers = new Headers(resolveFetchHeaders(input, init))
             headers.set(fieldName, tid)
             requestInit = { ...init, headers }
           })
@@ -242,11 +266,14 @@ export function fetchReplace(client: MonitorClient): void {
               return res
             },
             (err: unknown) => {
+              // 业务主动取消（AbortController / signal）不是失败：带上 aborted 标记，handler 只留面包屑不上报。
+              // AbortSignal.timeout 触发的 TimeoutError 不在此列——超时是真实失败
               triggerFetch(client, {
                 type: HttpTypes.FETCH,
                 url,
                 method,
                 status: 0,
+                aborted: isAbortError(err),
                 reqData: sanitizeReqData(requestInit?.body),
                 sTime,
                 elapsedTime: getTimestamp() - sTime,
@@ -330,6 +357,24 @@ function resolveFetchMethod(input: RequestInfo | URL, init?: RequestInit): strin
     return input.method
   }
   return 'GET'
+}
+
+/**
+ * fetch(input, init) 实际使用的请求头来源（规范语义：init.headers 存在则整体替换 Request 自带的，
+ * 否则继承）。字符串 / URL 入参没有自带请求头，返回 undefined。
+ */
+function resolveFetchHeaders(
+  input: RequestInfo | URL,
+  init?: RequestInit
+): HeadersInit | undefined {
+  if (init?.headers != null) return init.headers
+  const request = input as Partial<Request> | undefined
+  return request && typeof request === 'object' && request.headers ? request.headers : undefined
+}
+
+/** 按 name 判断而不是 instanceof：跨 realm（iframe）的 DOMException 过不了 instanceof */
+function isAbortError(err: unknown): boolean {
+  return !!err && typeof err === 'object' && (err as { name?: unknown }).name === 'AbortError'
 }
 
 function triggerFetch(client: MonitorClient, data: MonitorHttp): void {

@@ -23,6 +23,8 @@ export interface MonitorHttp {
   responseText?: any
   time?: number
   isSdkUrl?: boolean
+  /** 业务主动取消（XHR abort() / fetch AbortError）：不是失败，只留 cancelled 面包屑、不上报。采集层内部标记，不进上报数据 */
+  aborted?: boolean
   // for wx
   errMsg?: string
 }

@@ -295,7 +295,7 @@ describe('P4 fetch 补丁（独占一个文件）', () => {
 两个细节：
 
 - 追踪头注入要同时打开 `enableTraceId` 和 `includeHttpUrlTraceIdRegExp`，默认都关。它们经 `client.init()` 绑定，`transport.bindOptions()` 绑不上。
-- `instrumentation.test.ts` 的 `FakeXHR` 只保存最后一个监听器，测不出监听器累积。写 C-15 时要换成保存全部监听器的替身。
+- `FakeXHR` 要保存全部监听器（`test/browser/helpers/fakeXhr.ts`）：只保存最后一个的替身测不出监听器累积（C-15）。原生补丁类测试（fetch / XHR / console / history / error 监听）各占一个测试文件——包装发生在 init 时刻并绑定在原型或 window 上，一个文件只能 init 一次。
 
 ### 4.5 P5 性能编排（独占文件）
 
@@ -464,11 +464,12 @@ describe('P7 协议契约', () => {
   - 位置：`packages/web-performance/src/lib/calculateFps.ts:30`、`metrics/getFPS.ts:19-20`
   - 验收：`requestAnimationFrame` 桩不回调，采样完成前触发 hidden，store 里没有 `fps`。
   - 结果（2026-12-15）：验收全绿。`calculateFps.ts` 改为 `lib/createFpsSampler.ts`：一帧未采到结算结果是 `undefined`，`initFPS` 不入库；结算改成同步的 `settle()`，由 flush 的定稿器触发，保证值先于取数入库（原实现自己监听 document 的 `visibilitychange`，晚于 flush 的 window 捕获监听，赶不上）。入库至多一次。
-- [ ] **C-09 `fetch(Request)` 丢宿主请求头**（实测）
+- [x] **C-09 `fetch(Request)` 丢宿主请求头**（实测）
   - 位置：`packages/browser/src/replace.ts:216-218`
   - 问题：`new Headers(init?.headers)` 为空时整体替换 Request 的头，`Content-Type`、`Authorization` 丢失。
   - 修复：`input instanceof Request && init?.headers == null` 时回落 `input.headers`。
   - 验收（P4）：打开两个追踪开关后 `window.fetch(new Request(url, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer t' } }))`，原生 fetch 收到的 `headers` 同时含 `traceparent`、`content-type`、`authorization`；init 与 Request 都带头时 init 优先。
+  - 结果（2026-12-15）：验收全绿（修复前实测 `content-type` 为 null）。`fetchPatch.test.ts` 4 条：Request 自带的头保留、init 与 Request 都带时以 init 为准、没开注入时 init 原样透传、不改动业务传入的 init 对象。修复比清单写的宽一点：请求头来源按 fetch 规范取——`init.headers != null` 就用它，否则取 `Request.headers`，不做 `instanceof Request` 判断（跨 realm 的 Request 过不了 instanceof）。
 - [ ] **C-10 `beforePushBreadcrumb` 抛错穿透到宿主**（实测）
   - 位置：`packages/core/src/breadcrumb.ts:23-35`
   - 验收（P3）：`client.breadcrumb.beforePushBreadcrumb = () => { throw new Error('x') }` 后，`client.captureException(new Error('y'))` 不抛，且 `transport.send` 被调用。
@@ -483,18 +484,23 @@ describe('P7 协议契约', () => {
 - [ ] **C-13 独立形态 `reportCallback` 抛错未隔离**（对行）
   - 位置：`packages/web-performance/src/lib/createReporter.ts:39,44-49`
   - 验收：回调为 `vi.fn(() => { throw new Error('x') })`，`reporter(data, true)` 与空闲回调两条路径都不抛。
-- [ ] **C-14 过滤正则带 `/g` 时隔次失效**（实测：3 次漏 1 次）
+- [x] **C-14 过滤正则带 `/g` 时隔次失效**（实测：3 次漏 1 次）
   - 位置：`packages/browser/src/handleEvents.ts:142`
   - 修复：复用 `packages/core/src/transportData.ts:574-583` 的 `matchesPattern`。`core/src/options.ts:126` 的追踪正则同病。
   - 验收（P4）：`filterXhrUrlRegExp: /\/private\//g`，连发 3 次 `/private/x`，`transport.send` 0 次、面包屑 0 条。
-- [ ] **C-15 XHR 每次 send 累积一个监听器**（对行）
+  - 结果（2026-12-15）：验收全绿（修复前实测 3 次漏 1 次）。过滤正则与追踪正则都改走 `matchesPattern`；不命中的 URL 不被误伤。追踪那条的用例是连发 3 个命中请求都注入 `traceparent`，且上报的 `traceId` 与请求头一致（修复前第 2 个请求起不注入）。`core/src/options.ts` 为此从 `transportData.ts` 引入 `matchesPattern`（反向只有类型引用，没有运行时环）。
+- [x] **C-15 XHR 每次 send 累积一个监听器**（对行）
   - 位置：`packages/browser/src/replace.ts:132`
   - 修复：改 `loadend` 加 `{ once: true }`。
   - 验收（P4）：同一个 XHR 实例连续两轮 open/send/完成，完成处理恰好 2 次。替身要保存全部监听器。
-- [ ] **C-16 `throw '字符串'` 丢 message**（实测）
+  - 结果（2026-12-15）：验收全绿（修复前实测两轮合计 3 次）。`send()` 同步抛错（`InvalidStateError` 等）时摘掉刚挂的监听器，异常原样抛回业务。替身换成保存全部监听器的 `test/browser/helpers/fakeXhr.ts`（继承 EventTarget），`instrumentation.test.ts` 与 `mask.test.ts` 共用。
+  - 实测补充：`open()` 的包装原来先重置记录、再调原生 `open()`。规范规定对进行中的请求调 `open()` 等同 `abort()`，中止事件在原生 `open()` 内部同步派发，那组事件读到的是刚重置的新记录——新请求完成后不被采集。现在是先调原生 `open()` 再重置。
+- [x] **C-16 `throw '字符串'` 丢 message**（实测）
   - 位置：`packages/browser/src/handleEvents.ts:30-31`、`packages/utils/src/parser.ts:66`
   - 修复：非 Error 复用 `handleEvents.ts:115-123` 的 `stringifyReason`。
   - 验收（P4）：`window.dispatchEvent(new ErrorEvent('error', { error: 'boom', message: 'boom' }))`，上报的 `message` 含 `boom`；抛出对象时 message 含键名列表。
+  - 结果（2026-12-15）：验收全绿（修复前实测 `message` 是 undefined）。`handleEvents.ts` 新增 `normalizeThrown`：带字符串 `message` 的对象原样通过，其余转成 `{ name, message }`；`throw 42`、`throw null` 同样不丢，跨域脚本的 `Script error.`（`error` 为 null）沿用事件自带的 message。
+  - 同一类问题多修一处：`unhandledrejection` 的 reject 原因走同一个函数。原来 `reject({ message: 'x' })` 上报的 message 是整个对象的 JSON 串，跨 realm 的 Error 被串化成 `{}`。
 - [ ] **C-17 load 之后 init，白屏检测与曝光永不执行**（对行）
   - 位置：`packages/browser/src/behaviors.ts:226,233`
   - 修复：init 时 `document.readyState === 'complete'` 就直接调度。
@@ -510,9 +516,12 @@ describe('P7 协议契约', () => {
 - [ ] **C-20 `disabled` 对行为域无效**（实测）
   - 位置：唯一消费点 `packages/core/src/transportData.ts:502`
   - 验收（P6）：`disabled: true` 加 `behavior: { pageView: true }`，再 `client.track('x')`，`pendingCount` 为 0。
-- [ ] **C-21 用户主动取消请求被记成错误**（对行）
+- [x] **C-21 用户主动取消请求被记成错误**（对行）
   - 位置：`packages/browser/src/replace.ts:244-258`
   - 验收（P4）：原生 fetch 以 `AbortError` 拒绝，`transport.send` 0 次。
+  - 结果（2026-12-15）：验收全绿（修复前实测上报 1 条 status=0 的错误）。按 `name === 'AbortError'` 判定，不用 instanceof（跨 realm 的 DOMException 过不了）；`AbortSignal.timeout` 触发的 `TimeoutError` 仍然上报，超时是真实失败。异常原样抛回业务。
+  - 设计调整：取消的请求保留一条面包屑，`message` 是 `cancelled <url>`、Info 级，不上报、不计入 API 成功明细。排查时能看到「这个请求是被业务取消的，不是失败」；完全不留在面包屑里，就只能看到请求发出去后没有下文。
+  - XHR 通道同改（清单没列，实测同一类问题）：`abort()` 打 `aborted` 标记（监听每个实例只挂一次，复用的实例上不累积）；`httpTransform` 先判 `aborted` 再做 status=0 的跨域/超时推断，否则一次主动取消会被写成「超时」或「跨域限制」。进行中的请求上直接 `open()`（等同 abort）同样记为取消，新请求不被误标。
 - [ ] **C-22 inFlight 期间同组事件失去定时触发源**（对行）
   - 位置：`packages/core/src/batchSender.ts:107-109,161`
   - 后果：延迟，不丢。
@@ -648,7 +657,8 @@ describe('P7 协议契约', () => {
     - CI 在 build 之后执行 `pnpm size`；失败消息给出瘦身与显式上调两条路。
   - 量纲没动（发布产物入口的 gzip 字节），所有历史数字仍可比。
   - 脚本有用例（`test/scripts/sizeCheck.test.ts`，15 条）：它进了 CI，自己的 bug 会拦住所有提交。写用例时抓到一个缺陷——`packages` 目录不存在时脚本直接抛 ENOENT。
-  - 现行限值见 `scripts/size-budget.json`（合计 56631 B，12 入口）。未做的后续：core 是最大的包（22073 B），值得单独看一轮有没有可瘦的依赖或死代码——这是优化工作，不属于门禁本身。
+  - 现行限值见 `scripts/size-budget.json`（合计 56860 B，12 入口）。未做的后续：core 是最大的包（22079 B），值得单独看一轮有没有可瘦的依赖或死代码——这是优化工作，不属于门禁本身。
+  - 第一次显式上调（批 1 第 4 组）：browser 实测 6878 → 7101 B（+223 B；取消留痕、fetch 请求头来源、抛出值规范化都是必要代码，可合并的重复已合并），限值 7024 → 7248，按脚本自己的余量规则算。其余条目没动：protocol（16 B）与 web（48 B）的限值比现行实测偏松，合计 64 B，拿到 Linux 上的实测值后再一并收紧。
 - [ ] **S-06 LICENSE 文件缺失**（对行）
   - 位置：`README.md:164` 链向不存在的 `LICENSE`。
   - 验收：仓库根有 MIT 的 `LICENSE`。
@@ -657,7 +667,7 @@ describe('P7 协议契约', () => {
 
 | 批次                | 条数 | 完成 |
 | ------------------- | ---- | ---- |
-| 批 1 正确性         | 23   | 9    |
+| 批 1 正确性         | 23   | 14   |
 | 批 2 传输与生命周期 | 7    | 0    |
 | 批 3 口径           | 7    | 0    |
 | 批 4 诊断力         | 9    | 0    |

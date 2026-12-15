@@ -42,6 +42,13 @@ describe('httpTransform 状态码映射', () => {
     expect(r.message).toContain('超时')
   })
 
+  it('业务主动取消（aborted）：记为 cancelled，不落进 status=0 的跨域/超时推断', () => {
+    // 取消后的 status 就是 0；不先判 aborted 的话，一次主动取消会被写成「超时」或「跨域限制」
+    const r = httpTransform(base({ status: 0, elapsedTime: 2000, aborted: true }))
+    expect(r.message).toBe('cancelled http://localhost:3000/api/x')
+    expect(r.response.status).toBe(0)
+  })
+
   it('fetch 类型 → name=fetch--method', () => {
     const r = httpTransform(base({ type: HttpTypes.FETCH, method: 'POST' }))
     expect(r.name).toBe('fetch--POST')

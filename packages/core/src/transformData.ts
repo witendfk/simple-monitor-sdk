@@ -86,7 +86,11 @@ export function httpTransform(
   const { elapsedTime = 0, time, method = '', traceId, type, status = 0 } = data
   const name = `${type}--${method}`
 
-  if (status === 0) {
+  if (data.aborted) {
+    // 业务主动取消（XHR abort() / fetch AbortError）不是失败。取消后 status 就是 0，
+    // 必须排在跨域/超时推断之前判，否则一次主动取消会被写成「超时」或「跨域限制」
+    message = SpanStatus.Cancelled
+  } else if (status === 0) {
     message =
       elapsedTime <= crossOriginThreshold
         ? 'http请求失败，失败原因：跨域限制或域名不存在'

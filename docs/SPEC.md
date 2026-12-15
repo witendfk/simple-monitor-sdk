@@ -32,7 +32,7 @@
 | ----------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------- |
 | JS / Promise 错误 | `window.onerror` + `unhandledrejection`；silent 检查 → transform 规范化 → 进面包屑 → 条件发送                                                        | ✅                                 |
 | 资源错误          | img/script/link `error`；`resourceKind` 拆分 script/image/css/media/other（localName 映射）；`silentResource` 独立开关                               | ✅                                 |
-| HTTP 异常         | 4xx/5xx/status 0 走 `FETCH_ERROR`；2xx 只进面包屑；`filterXhrUrlRegExp` 命中完全不监控                                                               | ✅                                 |
+| HTTP 异常         | 4xx/5xx/status 0 走 `FETCH_ERROR`；2xx 与业务主动取消（面包屑记 `cancelled`，Info 级）只进面包屑；`filterXhrUrlRegExp` 命中完全不监控                                                               | ✅                                 |
 | 白屏              | load 后 16 点视口采样（elementsFromPoint），命中全空判定白屏 → 独立错误事件                                                                          | ✅                                 |
 | PV                | **默认关闭**：init `behavior.pageView` 显式开启自动采集（首次加载 + 路由变更，同 URL 去重，首 PV 带 `referrerHost`+UTM），或 `trackPageView({attribution})` 显式调用（上报时机接入方掌握）      | ✅                                 |
 | 停留时长          | `PAGE_DWELL`：visibilitychange 累计可见段 + 离场期 flush；hidden 期 pagehide 不计后台时间                                                            | ✅（含行为通道离场发送，2026-10-10） |

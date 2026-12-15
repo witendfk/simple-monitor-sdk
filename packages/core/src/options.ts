@@ -1,5 +1,7 @@
 import { InitOptions } from '@simple-monitor/types'
 import { generateUUID, logger, toStringValidateOption, validateOption } from '@simple-monitor/utils'
+// transportData 对本模块只有类型导入，这里不构成运行时循环依赖
+import { matchesPattern } from './transportData'
 
 /**
  * 客户端配置中心（M1 类化，ADR-1）
@@ -123,7 +125,8 @@ export class Options {
     callback: (headerFieldName: string, traceId: string) => void
   ): void {
     if (!this.enableTraceId || !this.includeHttpUrlTraceIdRegExp) return
-    if (!this.includeHttpUrlTraceIdRegExp.test(httpUrl)) return
+    // 经 matchesPattern：带 /g 标志的追踪正则直接 test() 会隔次失效，第二个请求起就不再注入追踪头
+    if (!matchesPattern(httpUrl, this.includeHttpUrlTraceIdRegExp)) return
     callback(this.traceIdFieldName, createTraceParent())
   }
 }

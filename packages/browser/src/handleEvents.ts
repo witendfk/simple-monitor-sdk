@@ -10,8 +10,12 @@
 
 import { EventTypes, ErrorTypes, Severity, BreadCrumbTypes, HttpTypes } from '@simple-monitor/types'
 import { extractErrorStack, getTimestamp } from '@simple-monitor/utils'
-import { resourceTransform, httpTransform } from '@simple-monitor/core'
-import { handleConsole } from '@simple-monitor/core'
+import {
+  resourceTransform,
+  httpTransform,
+  handleConsole,
+  matchesPattern,
+} from '@simple-monitor/core'
 import type { MonitorClient } from '@simple-monitor/core'
 import type { ResourceErrorTarget, MonitorHttp } from '@simple-monitor/types'
 import { viewIdFromUrl } from './viewId'
@@ -27,8 +31,10 @@ export function handleError(client: MonitorClient): void {
     callback: (data) => {
       if (client.isSilent(EventTypes.ERROR)) return
 
-      const errorObj = (data && data.error) || data
-      const parsed = extractErrorStack(errorObj, Severity.Normal)
+      const parsed = extractErrorStack(
+        normalizeThrown((data && data.error) || data),
+        Severity.Normal
+      )
       if (!parsed) return
 
       parsed.type = ErrorTypes.JAVASCRIPT_ERROR
@@ -85,10 +91,7 @@ export function handleUnhandledRejection(client: MonitorClient): void {
     callback: (reason: unknown) => {
       if (client.isSilent(EventTypes.UNHANDLEDREJECTION)) return
 
-      const source =
-        reason instanceof Error
-          ? reason
-          : { name: 'unhandledrejection', message: stringifyReason(reason) }
+      const source = normalizeThrown(reason, 'unhandledrejection')
 
       const parsed = extractErrorStack(source, Severity.Low)
       if (!parsed) return
@@ -123,9 +126,28 @@ function stringifyReason(reason: unknown): string {
 }
 
 /**
+ * 把 reject 原因 / 抛出值规范化成 extractErrorStack 认的形态。
+ * reject / throw 的不一定是 Error：'boom'、{ code } 这类值上没有 message，直接交给
+ * extractErrorStack 得到的 message 是 undefined——错误上报出来了，内容是空的。
+ * 带 message 字符串属性的对象（Error、ErrorEvent）原样通过；其余转成 { name, message }。
+ * name 只在规范化时补（如 unhandledrejection），Error 自带的 name 不被覆盖。
+ */
+function normalizeThrown(value: unknown, name?: string): unknown {
+  if (
+    value &&
+    typeof value === 'object' &&
+    typeof (value as { message?: unknown }).message === 'string'
+  ) {
+    return value
+  }
+  return { name, message: stringifyReason(value) }
+}
+
+/**
  * 订阅 XHR / Fetch 请求事件（两条通道共用 dispatch）。
  * httpTransform 规范化后：所有请求进面包屑，
  * 仅失败请求（status===0 跨域/超时，或 status>=400）才上报为 FETCH_ERROR。
+ * 业务主动取消的请求只留一条 cancelled 面包屑（Info 级）：不上报，也不计入 API 成功明细。
  *
  * filterXhrUrlRegExp 在此集中消费：命中则完全不监控该请求（敏感接口排除）。
  */
@@ -137,12 +159,15 @@ export function handleHttp(client: MonitorClient): void {
         : client.isSilent(EventTypes.FETCH)
     if (silent) return
 
-    // 敏感接口过滤（旧版配置只存不用——现在真正生效）
+    // 敏感接口过滤（旧版配置只存不用——现在真正生效）。
+    // 经 matchesPattern：用户传入带 /g 标志的正则时 test() 会推进 lastIndex，跨请求共享同一个
+    // 正则就会隔次失效（实测 3 次漏 1 次）
     const filter = client.options.filterXhrUrlRegExp
-    if (filter && data.url && filter.test(data.url)) return
+    if (filter && data.url && matchesPattern(data.url, filter)) return
 
     const parsed = httpTransform(data)
-    const isError = data.status === 0 || (data.status ?? 0) >= 400
+    // 取消后的 status 是 0，但取消不是失败：不进错误上报
+    const isError = !data.aborted && (data.status === 0 || (data.status ?? 0) >= 400)
     const crumbType = data.type === HttpTypes.XHR ? BreadCrumbTypes.XHR : BreadCrumbTypes.FETCH
 
     client.breadcrumb.push({

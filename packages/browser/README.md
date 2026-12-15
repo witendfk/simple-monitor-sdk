@@ -30,7 +30,7 @@ init({
 | JS 异常 | `window.onerror` | `JAVASCRIPT_ERROR` |
 | 资源错误 | img/script/link `error`（捕获阶段） | `RESOURCE_ERROR` |
 | Promise | `unhandledrejection` | `PROMISE_ERROR` |
-| HTTP | xhr / fetch 包装 | `FETCH_ERROR`（5xx / status 0；2xx 只进面包屑） |
+| HTTP | xhr / fetch 包装 | `FETCH_ERROR`（4xx / 5xx / status 0；2xx 与业务主动取消只进面包屑，取消的记为 `cancelled`） |
 | console | `console.{log,warn,error}` | 只进面包屑 |
 | 点击 | `click`（capture） | 只进面包屑 |
 | 路由 | hashchange / popstate / pushState / replaceState | 只进面包屑 + `onRouteChange` 钩子 |

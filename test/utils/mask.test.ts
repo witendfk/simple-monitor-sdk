@@ -14,6 +14,7 @@ import {
 import { BreadCrumbTypes } from '@simple-monitor/types'
 import { MonitorClient, handleConsole } from '@simple-monitor/core'
 import { setupReplace } from '../../packages/browser/src/setupReplace'
+import { FakeXHR } from '../browser/helpers/fakeXhr'
 
 describe('mask 纯函数', () => {
   beforeEach(() => setPrivacyMaskEnabled(true))
@@ -331,34 +332,6 @@ describe('入口 2：console args 脱敏 + 截断', () => {
 })
 
 describe('入口 3：HTTP 请求体脱敏（FakeXHR 走真实包装链）', () => {
-  class FakeXHR {
-    readyState = 0
-    status = 0
-    responseText = ''
-    responseType: string = ''
-    headers: Record<string, string> = {}
-    method = ''
-    url = ''
-    private listener: ((e: Event) => void) | null = null
-    open(method: string, url: string) {
-      this.method = method
-      this.url = url
-      this.readyState = 1
-    }
-    setRequestHeader(k: string, v: string) {
-      this.headers[k] = v
-    }
-    send() {}
-    addEventListener(type: string, fn: (e: Event) => void) {
-      if (type === 'readystatechange') this.listener = fn
-    }
-    fire(status = 500) {
-      this.readyState = 4
-      this.status = status
-      this.listener?.(new Event('readystatechange'))
-    }
-  }
-
   it('XHR 请求体中的卡号/手机号进面包屑前被遮蔽', () => {
     ;(globalThis as any).XMLHttpRequest = FakeXHR
     const client = new MonitorClient()

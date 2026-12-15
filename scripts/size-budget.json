@@ -1,7 +1,7 @@
 {
   "updatedAt": "2026-12-15",
   "limits": {
-    "browser": 7024,
+    "browser": 7248,
     "core": 22528,
     "protocol": 3808,
     "react": 912,

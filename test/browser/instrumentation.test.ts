@@ -19,38 +19,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { EventTypes, ErrorTypes, BreadCrumbTypes } from '@simple-monitor/types'
 import { logger, MonitorClient } from '@simple-monitor/core'
 import { init as initBrowser } from '../../packages/browser/src/index'
-
-/** 最小可用 XHR 替身：记录 open/setRequestHeader/send，手动触发完成 */
-class FakeXHR {
-  readyState = 0
-  status = 0
-  responseText = ''
-  responseType: string = ''
-  withCredentials = false
-  headers: Record<string, string> = {}
-  method = ''
-  url = ''
-  private listener: ((e: Event) => void) | null = null
-  open(method: string, url: string): void {
-    this.method = method
-    this.url = url
-    this.readyState = 1
-  }
-  setRequestHeader(k: string, v: string): void {
-    this.headers[k] = v
-  }
-  send(): void {}
-  addEventListener(type: string, fn: (e: Event) => void): void {
-    if (type === 'readystatechange') this.listener = fn
-  }
-  /** 模拟请求完成 */
-  fire(status = 500, responseText = 'boom-page'): void {
-    this.readyState = 4
-    this.status = status
-    this.responseText = responseText
-    this.listener?.(new Event('readystatechange'))
-  }
-}
+import { FakeXHR } from './helpers/fakeXhr'
 
 const baseOptions = { dsn: 'http://localhost/report', apikey: 'k' }
 
@@ -96,7 +65,7 @@ describe('browser 采集层（jsdom + FakeXHR）', () => {
     const xhr = new FakeXHR()
     xhr.open('GET', 'http://api.example.com/users/123')
     xhr.send()
-    xhr.fire(500)
+    xhr.fire(500, 'boom-page')
 
     expect(sendSpy).toHaveBeenCalledTimes(1)
     const sent = (sendSpy as any).mock.calls[0][0]
