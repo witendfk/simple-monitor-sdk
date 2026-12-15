@@ -6,6 +6,7 @@ import type MetricsStore from '../lib/store'
 import observe from '../lib/observe'
 import getFirstHiddenTime from '../lib/getFirstHiddenTime'
 import calcScore from '../lib/calculateScore'
+import { onHidden } from '../lib/onHidden'
 
 const getFP = (): Promise<PerformanceEntry> | undefined => {
   return new Promise((resolve, reject) => {

@@ -2,6 +2,7 @@ import type { IReportHandler } from '../types'
 import { metricsName } from '../constants'
 import type MetricsStore from '../lib/store'
 import calculateFps from '../lib/calculateFps'
+import { onHidden } from '../lib/onHidden'
 
 const getFPS = (logFpsCount: number): Promise<number> => {
   return calculateFps(logFpsCount)

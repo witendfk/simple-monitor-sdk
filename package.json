@@ -27,7 +27,8 @@
     "test:conformance": "vitest run test/oracle/conformance.spec.ts",
     "demo:full": "pnpm --filter @simple-monitor/server dev & sleep 2 && pnpm demo",
     "pack:all": "node scripts/pack-all.mjs",
-    "size": "node scripts/size-check.mjs"
+    "size": "node scripts/size-check.mjs",
+    "build:protocol": "pnpm --filter @simple-monitor/protocol build"
   },
   "devDependencies": {
     "@changesets/cli": "^2.27.1",
