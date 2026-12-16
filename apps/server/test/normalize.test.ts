@@ -211,3 +211,32 @@ describe('二次脱敏兜底（§3.3 P0：不信任 SDK 出口，落库前统一
     )
   })
 })
+
+describe('协议加性扩展的保留（H-02 / H-03 / H-06）', () => {
+  it('error 的 mechanism / handled 落到归一化事件上', () => {
+    const env = envelopeFixture()
+    const rawError = (env.events[0] as { error: Record<string, unknown> }).error
+    rawError.mechanism = 'onerror'
+    rawError.handled = false
+
+    const errorEvent = normalizeEnvelope(env).events[0]
+    expect(errorEvent.error?.mechanism).toBe('onerror')
+    expect(errorEvent.error?.handled).toBe(false)
+  })
+
+  it('context.sampleRates / context.dropped 原样保留在归一化结果里；没带时不带', () => {
+    const env = envelopeFixture()
+    const sampleRates = { sampleRate: 0.5, apiSampleRate: 0.1, trackSampleRate: 1 }
+    const dropped = [{ kind: 'error', reason: 'dedup', count: 3 }]
+    env.context.sampleRates = sampleRates
+    env.context.dropped = dropped
+
+    const result = normalizeEnvelope(env)
+    expect(result.sampleRates).toEqual(sampleRates)
+    expect(result.dropped).toEqual(dropped)
+
+    const bare = normalizeEnvelope(envelopeFixture())
+    expect('sampleRates' in bare).toBe(false)
+    expect('dropped' in bare).toBe(false)
+  })
+})

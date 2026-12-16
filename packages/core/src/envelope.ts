@@ -10,10 +10,12 @@ import {
   LIMITS,
   PROTOCOL_VERSION,
   type Breadcrumb,
+  type DropEntry,
   type ErrorEvent,
   type MonitorEvent,
   type PerfEvent,
   type PerfMetric,
+  type SampleRates,
   type StackFrame,
   type TransportEnvelope,
 } from '@simple-monitor/protocol'
@@ -37,6 +39,10 @@ export interface EnvelopeContext {
   user?: { id?: string; username?: string; email?: string }
   /** 自由标签（setTag，S1） */
   tags?: Record<string, string>
+  /** 生效的三个采样率（H-03） */
+  sampleRates?: SampleRates
+  /** 丢弃账本（H-02）：信封组装时从账本结账 */
+  dropped?: DropEntry[]
 }
 
 /** ReportDataType.stack 的帧形状（url/func/line/column，多余字段由 schema 剥离） */
@@ -133,6 +139,8 @@ export function toErrorEvent(data: ReportDataType, breadcrumbs?: BreadcrumbPushD
       resourceKind: (data as { resourceKind?: 'script' | 'image' | 'css' | 'media' | 'other' })
         .resourceKind,
       customTag: data.customTag ? String(data.customTag) : undefined,
+      mechanism: data.mechanism,
+      handled: data.handled,
       viewId: data.viewId ? String(data.viewId) : undefined,
       http: http
         ? {
@@ -293,6 +301,8 @@ export function buildEnvelope(ctx: EnvelopeContext, events: MonitorEvent[]): Tra
       device: toDeviceSnapshot(ctx.deviceInfo),
       user: ctx.user,
       tags: ctx.tags,
+      sampleRates: ctx.sampleRates,
+      dropped: ctx.dropped,
     },
     // 出口兜底脱敏：入口三件套之外的性能 detail / 手动上报旁路在此统一收口。
     // 幂等（已脱敏结构再走一遍不变），error.http.url 的「遮蔽保 query」设计不受影响。

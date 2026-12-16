@@ -4,6 +4,9 @@
 import { describe, it, expect, vi, afterEach } from 'vitest'
 import { BehaviorTracker, sanitizeTrackPayload } from '../../packages/core/src/behavior'
 
+/** 各 tracker 共用的丢弃账（H-02）：直接构造 BehaviorTracker 时必须提供 */
+const drops = vi.fn()
+
 function makeTracker(opts: { trackRate?: number; apiRate?: number } = {}): BehaviorTracker {
   return new BehaviorTracker({
     getDsn: () => 'http://localhost/report',
@@ -20,12 +23,14 @@ function makeTracker(opts: { trackRate?: number; apiRate?: number } = {}): Behav
     getSessionId: () => 's', // 采样按会话决定（H-04）
     getTrackSampleRate: () => opts.trackRate ?? 1,
     getApiSampleRate: () => opts.apiRate ?? 1,
+    recordDrop: drops,
   })
 }
 
 describe('BehaviorTracker 采样与入队', () => {
   afterEach(() => {
     vi.restoreAllMocks()
+    drops.mockClear()
   })
 
   it('采样率 1：behavior 全部入队（独立信封组，pendingCount 递增）', () => {
@@ -34,21 +39,24 @@ describe('BehaviorTracker 采样与入队', () => {
     tracker.sendBehavior({ behaviorType: 'page_view', url: '/a' })
     tracker.sendBehavior({ behaviorType: 'page_view', url: '/b' })
     expect(tracker.pendingCount).toBe(2)
+    expect(drops).not.toHaveBeenCalled()
   })
 
   it('采样率 0：behavior 全部丢弃（按域采样，错误主通道不受影响）', () => {
     const tracker = makeTracker({ trackRate: 0 })
     tracker.sendBehavior({ behaviorType: 'page_view', url: '/a' })
     expect(tracker.pendingCount).toBe(0)
+    expect(drops).toHaveBeenCalledWith('behavior', 'sample')
   })
 
   it('api 明细独立采样（apiRate=0 时丢弃）', () => {
     const tracker = makeTracker({ apiRate: 0 })
     tracker.sendApi({ method: 'GET', url: '/x', status: 200, durationMs: 12 })
     expect(tracker.pendingCount).toBe(0)
+    expect(drops).toHaveBeenCalledWith('api', 'sample')
   })
 
-  it('单会话防风暴：超过 LIMITS.maxBehaviorPerSession 静默丢弃', () => {
+  it('单会话防风暴：超过 LIMITS.maxBehaviorPerSession 丢弃，并逐条记账（H-02）', () => {
     vi.spyOn(Math, 'random').mockReturnValue(0)
     const tracker = makeTracker()
     for (let i = 0; i < 505; i++) {
@@ -56,6 +64,7 @@ describe('BehaviorTracker 采样与入队', () => {
     }
     // 满 10 条触发 flush、上限 500 条硬顶：入队总量不会无限增长
     expect(tracker.pendingCount).toBeLessThanOrEqual(500)
+    expect(drops.mock.calls.filter(([, reason]) => reason === 'budget')).toHaveLength(5)
   })
 })
 

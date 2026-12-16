@@ -75,6 +75,11 @@
 - **用例里「找一个满足条件的样本」的搜索要带上限**：实现退化时条件可能永远不成立，无界循环会让 vitest 挂死而不是报失败。
 - **关标签的事件顺序**（Chrome）：`visibilitychange(hidden)` → `pagehide` → `beforeunload` → `unload`。
 - **测试文件不在任何 typecheck 范围**（根 `tsconfig.json` 排除了测试），类型错误不会被门禁拦，写完至少跑一次 vitest。
+- **协议加性扩展的兼容性先实测**：`events` 是按 `kind` 的判别联合，新增 kind 会被旧接收端整包拒收；`context` 或既有载荷上的可选字段会被剥掉，但信封照收。新信息放后者。动手前用改动前的 schema 跑一遍两种形状（`TransportEnvelopeSchema.safeParse`），把结果写进 SPEC。
+- **`NaN` 上了 wire 就是 `null`**：数值字段写出前只收有限数（`Number.isFinite`）。接收端 schema 用 `.min(0).max(1)` 一类的范围约束，`null` 会被拒收，整包连坐。
+- **读线上形态的信封**：`test/core/helpers/wire.ts`（`stubFetch()` 加 `sentEnvelopes()`；顺带关掉 `CompressionStream`，否则 body 是 gzip 不是字符串）。**内存版 IndexedDB**：`test/core/helpers/fakeIdb.ts`（`installFakeIdb()`），结果走微任务异步交付，假时钟下照常推进。
+- **`BatchSender` 的缓冲要靠在途请求「卡住」才会涨到上限**：同组请求在途期间事件照样入队。验 `queue_overflow` 时让 fetch 桩挂起（返回一个手动 resolve 的 Promise），再入队到 100 条以上。
+- **量体积增长的来源不要动工作区的源码**：要看注释占多少，只读现有产物（`packages/<pkg>/dist/index.mjs`，体积门禁量的就是它，不是 `index.js`）去掉注释再压；要按段比对旧版，用 `git worktree` 或 `git show` 导出到仓库外单独构建。
 
 ### 4.1 P1 纯函数（表驱动）
 
@@ -570,6 +575,13 @@ describe('P7 协议契约', () => {
   - 结果（2026-12-16）：验收全绿。用例 `test/core/logDedupKey.test.ts`（3 条，后两条是回归锁）。变异核对：键带原文不归一 1 条红；键不含 message 1 条红。
   - 第一次探针写错了：用 spy 替换了 `transport.send`，去重就在它里面，等于没测到（看到三条都「到达」）。从 fetch 桩里数信封事件才看得到。
 
+- [x] **C-26 采样率传 `NaN` 静默停发**（实测；做批 3 的 H-03 时读到同一段代码发现，不在原清单）
+  - 位置：`packages/core/src/options.ts`（`bindOptions` 的采样率收敛）
+  - 问题：`Math.min(1, Math.max(0, NaN))` 还是 `NaN`。`sampleRate: NaN` 之后 perf 逐事件判定 `Math.random() < NaN` 恒假，性能上报静默停发，连日志都没有；`trackSampleRate` / `apiSampleRate` 的 `|| 0` 把 `NaN` 当成 0。修复前实测：前两者传 `NaN` 时连信封都没发出去，`flush()` 还返回 `true`。
+  - 修复：`NaN` / `Infinity` 按非法值处理——保留原值并报一条错误日志（`boundRate`）。出口（信封的 `sampleRates`）再兜一道，非有限数不写。
+  - 验收（P3）：`sampleRate: NaN` 下发一条性能数据，信封照常发出且带 perf 事件；`trackSampleRate: NaN` 下 `track()` 的事件照常入队；`apiSampleRate: NaN` 时生效值仍是默认的 0.1；传 0 仍然有效（全不采）。
+  - 结果（2026-12-17）：验收全绿，用例在 `test/core/sampleRates.test.ts`。
+
 ### 5.2 批 2：传输与生命周期
 
 补齐「不丢」的最后几块。
@@ -655,13 +667,23 @@ describe('P7 协议契约', () => {
   - 验收（P1，仿 `test/core/errorId.test.ts`）：同 message 不同 `stack[0].url` 的两条数据各自能创建 2 次、第 3 次为 `null`；`/users/1/a.js` 与 `/users/2/a.js` 视为同一位置。
   - 结果（2026-12-16）：验收全绿。用例 `test/core/errorIdLocation.test.ts`（5 条，含两条回归锁：数字路径段归一后合计 2 次、没有堆栈时退回 message 级）。变异核对：去掉键里的位置，3 条红。范围是 JS / Vue / React 三类（含 `captureException`）；没有堆栈时位置部分为空串，键退回 message 级。
   - 顺带查出的同类缺陷见 C-25（手动日志的去重键不含 message）。
-- [ ] **H-02 丢弃计数回传**（对行）
+- [x] **H-02 丢弃计数回传**（对行）
   - 问题：去重、过滤、采样、溢出的丢弃只有 `logger.warn`，没有账本。
   - 修复：协议加性扩展 `kind: 'report'` 事件，按「事件类型 × 丢弃原因」计数，随下一个成功信封或离场 beacon 带上。原因至少五种：`dedup`、`sample`、`filter`、`queue_overflow`、`offline_expired`。
   - 验收（P3 + P7）：同一错误发 5 次，下一个信封含 `{ kind: 'error', reason: 'dedup', count: 3 }`；`TransportEnvelopeSchema.parse` 不丢该字段。
-- [ ] **H-03 采样率随数据上报**（对行）
+  - 结果（2026-12-17）：验收全绿。用例 `test/core/dropLedger.test.ts`（19 条）覆盖全部丢弃点，协议契约在 `test/protocol/schema.test.ts`，服务端保留在 `apps/server/test/normalize.test.ts`。
+  - 没有按「新增 `kind: 'report'` 事件」做，改成了 `context.dropped`：`events` 是按 `kind` 的判别联合，旧服务端遇到不认识的 kind 会把整个信封判为非法，连同包里的错误、性能一起拒收；`context` 下不认识的字段会被剥掉，信封照收。动协议前用改动前的 schema 实测过（前者 `invalid_union_discriminator`，后者通过且真实事件保留），写进了 SPEC §3.5。
+  - 账本按 client 记、两条通道与离线缓存共用一本（`packages/core/src/drops.ts`），信封组装时在 `envelopeBase()` 结账，挂在下一个组装出来的信封上——主动期 fetch、离场 beacon 都是；离场拆批只挂第一个分片。没有丢弃时不带这个字段。
+  - 原因从清单写的五种扩到十种：`dedup` / `sample` / `filter` / `consent` / `budget` / `queue_overflow` / `cache_overflow` / `offline_expired` / `rejected` / `serialize`。读码时发现没有账本的丢弃点比清单列的多：行为预算到 500 条后静默停采、consent 未授予期间的拦截、服务端 4xx 拒收整批、信封序列化失败、预采集队列溢出。`disabled` / `silentXxx` / `track()` 的非法入参不记账——那是没有产生事件，不是丢数据。取值表在 SPEC §3.1。
+  - 条目数是协议结构约束（`LIMITS.maxDropEntries` = 64）：常规组合最多占到 63，留一个位置给溢出桶 `{ kind: 'other', reason: 'other' }`，计数一条不少。
+  - 离线缓存是页面级共享的，它的丢弃（淘汰 / 过期）只能记到一本账上：先建立的 sender 认领，destroy 后释放。同页多实例时全部记在认领的那个实例上——总数不错，归属是近似的。
+  - 变异核对 58 条全部有用例打红（含 H-03 / H-06 / C-26 的）：逐个丢弃点不记账、结账不清空、通道不接账本、缓存丢弃不认领或不释放、拆批每片都带账本、条目上限不折叠、schema 去掉条数 / 负数 / 采样率范围 / 布尔约束、服务端不保留。
+- [x] **H-03 采样率随数据上报**（对行）
   - 位置：`packages/protocol/src/schema.ts`（context 无采样率字段）
   - 验收（P3 + P7）：`sampleRate: 0.5, apiSampleRate: 0.1, trackSampleRate: 1`，信封 context 里的采样率字段等于这三个值，服务端 `normalizeEnvelope` 保留。字段名先写进 SPEC。
+  - 结果（2026-12-17）：验收全绿。字段名是 `context.sampleRates`，键名与 init 选项同名（`sampleRate` / `apiSampleRate` / `trackSampleRate`），两类信封都带，先写进了 SPEC §3.1。用例 `test/core/sampleRates.test.ts`（8 条，含 C-26 的 4 条）。
+  - 取值是 `bindOptions` 收敛后的值；出口再兜一道，非有限数不写（`NaN` 序列化成 `null`，接收端会整包拒收——schema 对 `sampleRate: null` 判拒收有用例）。
+  - 做这条时发现 C-26（采样率传 `NaN` 静默停发性能），一并修了。
 - [x] **H-04 session 级采样**（对行）
   - 位置：`packages/core/src/behavior.ts:35`（逐事件随机）
   - 修复：对 sessionId 做一次哈希决定整会话采不采。
@@ -678,9 +700,13 @@ describe('P7 协议契约', () => {
   - 验收（P3）：主通道信封 `auth.sdk.version` 等于 `packages/core/package.json` 的 `version`；行为信封同值。
   - 结果（2026-12-16）：验收全绿，用例在 `test/core/envelopeBase.test.ts`。现状与记录时不同：源码常量已经是 `0.1.0`、两条信封同源，十包版本也都是 `0.1.0`——这条现在的问题不是值错，而是靠手工同步。做成了防漂移：`shared/tsup.config.ts` 用 `define` 把 `__SDK_VERSION__` 替换成 `shared/package.json` 的 `version`（构建后核对过产物：`SDK_VERSION = "0.1.0"`，没有残留标识符）；源码直接运行时回落到字面量，回落值与十包版本各有用例锁着。这三条锁用例在现状下就是绿的，没有「先红」。
   - 十包各自独立版本（changesets 没设 fixed 组）：「任意一个包的版本就是上报的 SDK 版本」靠用例锁住，没有改 changesets 配置——那是发包策略，单独决定。
-- [ ] **H-06 协议加 `handled` 与 `mechanism`**（对行）
+- [x] **H-06 协议加 `handled` 与 `mechanism`**（对行）
   - 位置：`packages/core/src/external.ts:22-26`（`CaptureHint` 只有 `level` 和 `tag`）
   - 验收（P3 + P7）：`client.captureException()` 上报 `mechanism: 'manual'`、`handled: true`；window `error` 事件是 `'onerror'`、`false`；`unhandledrejection` 是 `'onunhandledrejection'`、`false`。
+  - 结果（2026-12-17）：验收全绿，三个取值与清单写的一致。`mechanism` 与 `handled` 是 `ErrorPayload` 的可选字段（SPEC §3.2 有取值表）；`handled` 只收布尔，`mechanism` 是开放 string。
+  - 清单没写、一并定的取值：资源加载失败是 `resource`、请求失败是 `http`，这两类不是异常，不带 `handled`；Vue 是 `vue`、React 是 `react`，`handled: false`；`captureMessage` / `log` 与 `captureException` 同属 `manual` / `true`。
+  - `CaptureHint` 加了 `handled?: boolean`：接住了但只是吞掉或降级时传 `false`，缺省 `true`。
+  - 用例：`test/core/errorMechanism.test.ts`（4 条）、`test/browser/errorMechanism.test.ts`（5 条，含「`filterXhrUrlRegExp` 命中的失败请求计入账本」）、`test/vue/index.test.ts` 与 `test/react/index.test.ts` 各加 1 条。
 - [x] **H-07 行为信封与主信封基座不一致**（实测）
   - 位置：`packages/core/src/client.ts:77-81` 对比 `packages/core/src/transportData.ts:151-155`
   - 问题：行为域的 trackerId 不走 `backTrackerId` 钩子，`page` 不清洗，版本号另一套。
@@ -737,6 +763,7 @@ describe('P7 协议契约', () => {
   - 验收（`apps/server/test/pg-metadata.test.ts`）：`upsertIssues(KEY, [fp × 3])` 不抛，只剩 1 行，`first_seen` 取最小。
 - [ ] **S-03 协议新字段的承运**（对行）
   - 验收（`apps/server/test/normalize.test.ts`）：`normalizeEnvelope` 保留 H-02、H-03、H-06、D-09 新增的字段。
+  - 进度（2026-12-17）：H-02 / H-03 / H-06 三项的字段已保留（`error.mechanism` / `handled` 落到归一化事件上，`context.sampleRates` / `dropped` 保留在归一化结果里；落库列未扩展）。剩 D-09 的字段，随 D-09 收口。
 - [ ] **S-04 CI 加 ClickHouse 与 Postgres 容器**（对行）
   - 位置：`.github/workflows/ci.yml` 无 services；`apps/server/test/ch-equivalence.test.ts:111`、`pg-metadata.test.ts:19` 是 `skipIf(!URL)`。
   - 验收：CI 日志里两组各 5 条用例执行而不是 skipped；等价性用例扩到 `visitsReport`、`apiMonitorReport`、`traceLookup`、`errorDetail`。
@@ -761,6 +788,7 @@ describe('P7 协议契约', () => {
   - 第五次显式上调（批 2 第 2 组，L-07）：browser 7376 → 7808（实测 7646 B）、web-performance 9872 → 10576（实测 10363 B）、web 1360 → 1472（实测 1406 B）、core 24672 → 24848（实测 24358 B），均按 `computeLimit` 计算。browser / web / web-performance 超限；core 的门禁是绿的，但余量 314 B 低于规则余量 487 B，一并重定。增长对应 destroy / 重新 init 的代码：browser 的「事件到来时取当前绑定 client」与行为会话态复位、web-performance 的生命周期登记、`destroy` 与独立形态代理的换绑、web 的 `destroy`、core 两个通道的离场监听摘除。这次没有像第四次那样逐段比对（要再构建一次 HEAD 版本），按改动文件归属。
   - 第六次显式上调（批 2 第 3 组，L-05）：browser 7808 → 8416（实测 8239 B）；新增两个入口 `browser/precollect`（实测 504 B，限值 576）、`web/loader`（实测 131 B，限值 208），均按 `computeLimit` 计算。browser 涨的 593 B 是预采集的回放：error 事件分流的复用、队列的封存与回放、三条错误通道认回放信封并覆盖时间戳。预采集模块本身没有进主入口——只有键名常量被引用，函数被摇掉了。两个新入口的体积大头是注释（预采集模块零依赖，逻辑只有几十行）。
   - 第七次显式上调（批 3 第 1 组）：core 24848 → 25312（实测 24804 B），按 `computeLimit` 计算。门禁当时是绿的，但余量 44 B 低于规则余量 496 B，一并重定。增长来自两类信封共用的基座、会话级采样（分桶与雪崩混合）、去重键的两个辅助函数。`shared` 实测 145 → 153 B（版本常量的回落判断），限值不动。
+  - 第八次显式上调（批 3 第 2 组）：core 25312 → 27712（实测 27158 B）、protocol 3808 → 4272（实测 4176 B）、browser 8416 → 8496（实测 8325 B）；react 912 → 944、vue 752 → 784、web/react 928 → 944、web/vue 768 → 784（实测未变，是前几组涨的，门禁当时是绿的没回调，这次按 `computeLimit` 一并对齐）。core 与 protocol 超限。增长对应丢弃账本（账本类、各丢弃点的记账、通道与缓存的接线）、采样率上报、错误来源标记；protocol 是两个 schema 与两个可选字段。这次没有按段比对旧版构建（量旧版要检出旧源码；这种办法已经不用，见 §4.0），只读现有产物量了注释占比：core 32% → 33%，和 2026-12-15 的记录持平，增长不是注释撑大的；protocol 的产物里注释占 56%。
   - 待看的死代码（L-07 核对时发现，未动，归上面的瘦身后续）：`packages/utils/src/interceptor.ts` 的 `replaceTrackable` / `restoreMethod` / `isMethodReplaced` 全仓没有调用方；`packages/utils/README.md` 还写着 `setFlag` / `getFlag`，这两个函数已经不存在。
   - 未做（独立决定，会改变全部包的度量基准）：产物剥离注释。量纲是「用户下载的字节」，注释不该计入；怎么剥（构建期压空白 / 后处理 / 是否顺带压缩标识符）有取舍，产物的可读性会受影响。做的话 12 个入口的限值要整体重定，单独成一个提交。
 - [ ] **S-06 LICENSE 文件缺失**（对行）
@@ -771,8 +799,10 @@ describe('P7 协议契约', () => {
 
 | 批次                | 条数 | 完成 |
 | ------------------- | ---- | ---- |
-| 批 1 正确性         | 25   | 25   |
+| 批 1 正确性         | 26   | 26   |
 | 批 2 传输与生命周期 | 7    | 7    |
-| 批 3 口径           | 7    | 4    |
+| 批 3 口径           | 7    | 7    |
 | 批 4 诊断力         | 9    | 0    |
 | 服务端与门禁最小集  | 6    | 1    |
+
+C-26 做于批 3 第 2 组，记在批 1。

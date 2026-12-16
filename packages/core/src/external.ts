@@ -23,6 +23,11 @@ export interface CaptureHint {
   /** 字符串字面量（SeverityLevel）——业务面零运行时枚举依赖 */
   level?: SeverityLevel
   tag?: string
+  /**
+   * 业务有没有真正处理这个异常（H-06）。缺省 true：手动上报是业务自己决定要报的。
+   * 接住了但只是吞掉 / 降级时传 false，接收端才分得清「已处理的记录」和「漏出去的异常」。
+   */
+  handled?: boolean
 }
 
 /**
@@ -57,6 +62,9 @@ export function captureExceptionToClient(
     }
   }
   if (hint?.tag) error.customTag = String(hint.tag)
+  // 来源标记（H-06）：手动上报缺省按业务已处理，没真正处理的由 hint 如实声明
+  error.mechanism = 'manual'
+  error.handled = hint?.handled ?? true
   sendManual(error, exception, client)
 }
 
@@ -114,7 +122,7 @@ export function logToClient(
     }
   }
 
-  // 组装错误数据
+  // 组装错误数据（手动日志同样带来源标记：manual / 已处理，H-06）
   const error = {
     type,
     level,
@@ -123,6 +131,8 @@ export function logToClient(
     customTag: unknownToString(tag),
     time: getTimestamp(),
     url: isWxMiniEnv ? getCurrentRoute() : getLocationHref(),
+    mechanism: 'manual',
+    handled: true,
     ...errorInfo,
   }
 

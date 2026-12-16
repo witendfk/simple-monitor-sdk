@@ -15,10 +15,13 @@
  *  - at-least-once：先落库/重试，成功才移除；重复由服务端 fingerprint 幂等消化
  *  - 重试只对网络错误/5xx；4xx（除 429/503）是协议/权限问题，重试无意义，直接丢弃
  *  - 缓冲上限：单 dsn 组超过 MAX_BATCH_EVENTS 强制 flush，防止异常风暴下内存膨胀
+ *  - 丢弃上账（H-02，docs/SPEC.md §3.1）：通道内的丢弃（缓冲溢出 / 钩子取消 / 服务端拒收 / 序列化失败）
+ *    经 onDrop 按事件类别记账，随下一个组装的信封上报；离线缓存里的丢弃由先建立的 sender 认领
  */
 import { LIMITS, type TransportEnvelope } from '@simple-monitor/protocol'
 import { logger } from '@simple-monitor/utils'
 import { EnvelopeCache, type CachedEnvelope } from './idbCache'
+import type { DropReason } from './drops'
 
 /** 批量参数（总纲 §七 M2：5s 或 10 条触发 flush） */
 export const FLUSH_INTERVAL_MS = 5000
@@ -54,6 +57,10 @@ export interface BatchSenderDeps {
   beforeSend?: (envelope: TransportEnvelope, dsn: string) => string | false | void
   /** 发送结果回调（观测/测试用） */
   onSendResult?: (ok: boolean, dsn: string, eventCount: number) => void
+  /** 载荷 → 事件类别（error / perf / behavior / api）：通道内的丢弃按类别上账；缺省或失败记 other */
+  classify?: (data: Payload['data']) => string
+  /** 丢弃回调（H-02）：缓冲溢出 / 钩子取消 / 服务端拒收 / 序列化失败，以及认领到的离线缓存丢弃 */
+  onDrop?: (kind: string, reason: DropReason, count: number) => void
   /** 离线缓存（可注入替身；缺省是页面级共享的 IndexedDB 实现，node/SSR 自动 no-op） */
   cache?: EnvelopeCache
 }
@@ -84,13 +91,43 @@ export class BatchSender {
   private readonly cache: EnvelopeCache
   /** destroy 后不再有任何发送行为：入队、重试、重放、离场全部停 */
   private destroyed = false
+  /** 离线缓存里的丢弃（过期 / 淘汰）上账到本通道 */
+  private readonly handleCacheDrop = (kind: string, reason: DropReason, count: number): void => {
+    this.deps.onDrop?.(kind, reason, count)
+  }
 
   constructor(private readonly deps: BatchSenderDeps) {
     this.cache = deps.cache ?? getDefaultCache()
+    this.claimCacheDrops()
     // 网络恢复即时重放离线缓存（ADR-8 增补 7：不等下次页面加载）；destroy 时摘除
     if (typeof window !== 'undefined') {
       window.addEventListener('online', this.handleOnline)
     }
+  }
+
+  /**
+   * 缓存是页面级共享的（两个通道、同页多个 client 落的是同一个存储），它的丢弃只能记到一本账上：
+   * 谁先建立谁认领，destroy 后释放，下次重放 / 落库时由还在的 sender 接手。同页多实例时，
+   * 缓存的丢弃全部记在认领的那个实例上——总数不错，归属是近似的。
+   */
+  private claimCacheDrops(): void {
+    this.cache.onDrop ??= this.handleCacheDrop
+  }
+
+  /** 一批载荷整批丢弃：按事件类别分别上账 */
+  private reportDropped(payloads: Payload[], reason: DropReason): void {
+    if (!this.deps.onDrop) return
+    const tally = new Map<string, number>()
+    for (const { data } of payloads) {
+      let kind = 'other'
+      try {
+        kind = this.deps.classify?.(data) ?? 'other'
+      } catch {
+        /* 分类失败按 other 记：记不上类别不能让丢弃本身记不上 */
+      }
+      tally.set(kind, (tally.get(kind) ?? 0) + 1)
+    }
+    tally.forEach((count, kind) => this.deps.onDrop?.(kind, reason, count))
   }
 
   private readonly handleOnline = (): void => {
@@ -127,8 +164,9 @@ export class BatchSender {
     // 同组请求在途期间事件照样入队（flush 会等在途结束再发，不并发重发），组必须自限防无界
     // 膨胀（§3.7 P1）：超缓冲上限丢最老——监控数据可容忍丢失，对齐队列 MAXLEN「丢最老」语义
     if (group.length >= MAX_BUFFERED_PER_DSN) {
-      group.shift()
+      const oldest = group.shift()!
       logger.warn(`batchSender buffer overflow for ${dsn}, dropped oldest event`)
+      this.reportDropped([oldest], 'queue_overflow')
     }
     if (group.length >= MAX_BATCH_EVENTS) {
       // 同组已有请求在途时这次 flush 不会立即发，但触发源不会丢：它等着在途结束再发
@@ -240,6 +278,7 @@ export class BatchSender {
       built = this.deps.buildEnvelope(payloads)
     } catch (error) {
       logger.error('buildEnvelope error (leaving):', error)
+      this.reportDropped(payloads, 'serialize')
       return false
     }
     if (!built) return true
@@ -249,10 +288,15 @@ export class BatchSender {
         url = this.deps.beforeSend(built.envelope, built.dsn)
       } catch (error) {
         logger.error('beforeSend hook error:', error)
+        // 钩子抛错：这批发不出去，也没有下一轮重试（离场通道不重试）
+        this.reportDropped(payloads, 'filter')
         return true
       }
     }
-    if (!url) return true
+    if (!url) {
+      this.reportDropped(payloads, 'filter')
+      return true
+    }
     let json: string
     let eventsLost = false
     try {
@@ -273,10 +317,12 @@ export class BatchSender {
         }
         json = JSON.stringify(minimal)
       } catch {
+        this.reportDropped(payloads, 'serialize')
         return false
       }
       eventsLost = true
     }
+    if (eventsLost) this.reportDropped(payloads, 'serialize')
     // 单段路径：整体 ≤64KB（UTF-8 字节）直接发
     if (utf8ByteLength(json) <= BEACON_MAX_BYTES) {
       const sent = this.sendLeavingPart(built.dsn, url as string, json, payloads.length)
@@ -304,9 +350,18 @@ export class BatchSender {
       }
       let partJson: string
       try {
-        partJson = JSON.stringify({ ...built.envelope, events: events.slice(start, end) })
+        // 账本只挂在第一个分片上：接收端逐片累计，每片都带就多算了（undefined 序列化时不出现在 wire 上）
+        partJson = JSON.stringify({
+          ...built.envelope,
+          context:
+            start === 0
+              ? built.envelope.context
+              : { ...built.envelope.context, dropped: undefined },
+          events: events.slice(start, end),
+        })
       } catch (error) {
         logger.error('leaving part serialize error:', error)
+        this.reportDropped(payloads.slice(start), 'serialize')
         return false
       }
       ok = this.sendLeavingPart(built.dsn, url as string, partJson, end - start) && ok
@@ -326,6 +381,7 @@ export class BatchSender {
     } catch (error) {
       logger.error('sendBeacon error:', error)
     }
+    this.claimCacheDrops()
     void this.cache.save(String(url), json)
     this.deps.onSendResult?.(false, dsn, count)
     return false
@@ -352,6 +408,7 @@ export class BatchSender {
     } catch (error) {
       logger.error('buildEnvelope error:', error)
       this.deps.onSendResult?.(false, dsn, payloads.length)
+      this.reportDropped(payloads, 'serialize')
       return false
     }
     if (!built) return true
@@ -361,10 +418,14 @@ export class BatchSender {
         url = this.deps.beforeSend(built.envelope, built.dsn)
       } catch (error) {
         logger.error('beforeSend hook error:', error)
+        this.reportDropped(payloads, 'filter')
         return true
       }
     }
-    if (!url) return true
+    if (!url) {
+      this.reportDropped(payloads, 'filter')
+      return true
+    }
 
     let json: string
     try {
@@ -373,6 +434,7 @@ export class BatchSender {
       // 循环引用等序列化失败：丢弃本批并告警，不让异常逃逸成 unhandled rejection
       logger.error('envelope serialize error:', error)
       this.deps.onSendResult?.(false, dsn, payloads.length)
+      this.reportDropped(payloads, 'serialize')
       return false
     }
     const { body, gzip } = await maybeGzip(json)
@@ -419,6 +481,7 @@ export class BatchSender {
         }
         logger.error(`上报被服务端拒绝（${res.status}），丢弃本批 ${payloads.length} 条`)
         this.deps.onSendResult?.(false, dsn, payloads.length)
+        this.reportDropped(payloads, 'rejected')
         return false
       } catch {
         // 网络错误：退避后重试
@@ -428,6 +491,8 @@ export class BatchSender {
     }
     // 重试耗尽：落库待重放。destroy 后不落——落了缓存就等于下次页面加载还会发出去
     if (this.destroyed) return false
+    // 落库可能挤掉最老的一封：先确认缓存的丢弃有人认领
+    this.claimCacheDrops()
     await this.cache.save(String(url), json)
     this.deps.onSendResult?.(false, dsn, payloads.length)
     return false
@@ -443,6 +508,8 @@ export class BatchSender {
    */
   async replay(): Promise<void> {
     if (this.destroyed) return
+    // 过期清理由这次重放触发：认领过的 sender 可能已经销毁
+    this.claimCacheDrops()
     const running = replayInFlight.get(this.cache)
     if (running) return running
     const run = this.replayCached().finally(() => {
@@ -499,6 +566,8 @@ export class BatchSender {
   destroy(): void {
     this.destroyed = true
     this.reset()
+    // 释放对缓存丢弃的认领：同页还有别的实例时，它的下次重放 / 落库会接手
+    if (this.cache.onDrop === this.handleCacheDrop) this.cache.onDrop = undefined
     if (typeof window !== 'undefined') {
       window.removeEventListener('online', this.handleOnline)
     }

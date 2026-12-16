@@ -50,4 +50,12 @@ describe('errorBoundaryReport', () => {
     const sent = (transportData.send as ReturnType<typeof vi.fn>).mock.calls[0][0]
     expect(sent.componentName).toBe('anonymous')
   })
+
+  it('错误带 mechanism: react、handled: false——错误穿到了边界，业务代码没接住（H-06）', () => {
+    errorBoundaryReport(new Error('render boom'), { componentStack: '\n    in MyComp' })
+
+    const sent = (transportData.send as ReturnType<typeof vi.fn>).mock.calls[0][0]
+    expect(sent.mechanism).toBe('react')
+    expect(sent.handled).toBe(false)
+  })
 })

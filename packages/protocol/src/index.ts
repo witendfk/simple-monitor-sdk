@@ -15,6 +15,8 @@ export {
   BehaviorPayloadSchema,
   ApiPayloadSchema,
   EventSchema,
+  SampleRatesSchema,
+  DropEntrySchema,
   TransportEnvelopeSchema,
   validateEnvelope,
   isErrorEvent,
@@ -37,4 +39,6 @@ export type {
   PerfEvent,
   ReplayEvent,
   TransportEnvelope,
+  SampleRates,
+  DropEntry,
 } from './schema'

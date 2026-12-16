@@ -82,6 +82,8 @@ export class MonitorClient {
       getTrackSampleRate: () => this.options.trackSampleRate,
       getApiSampleRate: () => this.options.apiSampleRate,
       getTags: () => this.tags,
+      // 行为通道的丢弃记到 transport 的账本上：两条通道一本账，随下一个组装的信封上报（H-02）
+      recordDrop: (kind, reason, count) => this.transport.recordDrop(kind, reason, count),
     })
   }
 

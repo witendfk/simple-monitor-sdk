@@ -63,6 +63,9 @@ export function handleError(client: MonitorClient): void {
       if (!parsed) return
 
       parsed.type = ErrorTypes.JAVASCRIPT_ERROR
+      // 来源标记（H-06）：全局 error 事件收到的是没被业务接住的异常
+      parsed.mechanism = 'onerror'
+      parsed.handled = false
       // viewId 在捕获时刻打标：批量上报（5s 窗口）内的路由切换不影响错误归因（M3）
       parsed.viewId = client.viewId || undefined
       if (time !== undefined) parsed.time = time
@@ -93,6 +96,8 @@ export function handleResourceError(client: MonitorClient): void {
       if (client.isSilent(EventTypes.RESOURCE_ERROR_EVENT)) return
 
       const parsed = resourceTransform(data as ResourceErrorTarget)
+      // 资源加载失败不是异常：只标来源，不带 handled（H-06）
+      parsed.mechanism = 'resource'
       parsed.viewId = client.viewId || undefined
       if (time !== undefined) parsed.time = time
 
@@ -126,6 +131,9 @@ export function handleUnhandledRejection(client: MonitorClient): void {
       if (!parsed) return
 
       parsed.type = ErrorTypes.PROMISE_ERROR
+      // 来源标记（H-06）：unhandledrejection 按定义就是没人接的
+      parsed.mechanism = 'onunhandledrejection'
+      parsed.handled = false
       parsed.viewId = client.viewId || undefined
       if (time !== undefined) parsed.time = time
 
@@ -189,15 +197,23 @@ export function handleHttp(client: MonitorClient): void {
         : client.isSilent(EventTypes.FETCH)
     if (silent) return
 
+    // 取消后的 status 是 0，但取消不是失败：不进错误上报
+    const isError = !data.aborted && (data.status === 0 || (data.status ?? 0) >= 400)
+
     // 敏感接口过滤（旧版配置只存不用——现在真正生效）。
     // 经 matchesPattern：用户传入带 /g 标志的正则时 test() 会推进 lastIndex，跨请求共享同一个
     // 正则就会隔次失效（实测 3 次漏 1 次）
     const filter = client.options.filterXhrUrlRegExp
-    if (filter && data.url && matchesPattern(data.url, filter)) return
+    if (filter && data.url && matchesPattern(data.url, filter)) {
+      // 命中的失败请求本来会进错误上报，这是一笔丢弃，记账（H-02）；
+      // 成功请求本来就可能被采样掉，不算丢数据
+      if (isError) client.transport.recordDrop('error', 'filter')
+      return
+    }
 
     const parsed = httpTransform(data)
-    // 取消后的 status 是 0，但取消不是失败：不进错误上报
-    const isError = !data.aborted && (data.status === 0 || (data.status ?? 0) >= 400)
+    // 请求失败不是异常：只标来源，不带 handled（H-06）
+    parsed.mechanism = 'http'
     const crumbType = data.type === HttpTypes.XHR ? BreadCrumbTypes.XHR : BreadCrumbTypes.FETCH
 
     client.breadcrumb.push({

@@ -48,6 +48,9 @@ export function errorBoundaryReport(
   ;(parsed as ReportDataType & { componentName?: string }).componentName = parseComponentStack(
     info.componentStack
   )
+  // 错误穿到了边界，业务代码没接住（H-06）
+  parsed.mechanism = 'react'
+  parsed.handled = false
 
   client.breadcrumb.push({
     type: BreadCrumbTypes.REACT,

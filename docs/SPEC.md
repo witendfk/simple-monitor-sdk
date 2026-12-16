@@ -68,12 +68,37 @@ zod schema 为单一事实来源，TS 类型由 zod 推导；SDK 发送端（生
   sentAt: number,                     // SDK 发送时刻 ms
   auth: { apiKey, release?, env?, sdk: { name, version } },
   session: { sessionId, trackerId },
-  context: { page, referrer?, viewport, viewId?, device?, user?, tags? },
+  context: { page, referrer?, viewport, viewId?, device?, user?, tags?, sampleRates?, dropped? },
   events: Event[]
 }
 ```
 
 错误/性能信封与行为/api 信封共用同一份基座（`TransportData.envelopeBase()`）：`auth.sdk.version` 构建期从包版本注入（十包版本由用例锁住一致）；`session.trackerId` 经 `backTrackerId` 钩子；`context.page` 经 `sanitizePageUrl`（origin + pathname，不带 query / hash）；`context.user` / `tags` 对两类信封同样生效。✅（2026-12-16）
+
+`context.sampleRates`：生效的三个采样率，键名与 init 选项同名——`{ sampleRate, apiSampleRate, trackSampleRate }`，取值为 `bindOptions` 收敛后的 [0,1]（未配置即默认值 1 / 0.1 / 1）。两类信封都带；接收端据此把「收到的量」换算回「发生的量」。非有限数不写：`NaN` 序列化成 `null`，接收端会整包拒收。✅（2026-12-16）
+
+`context.dropped`：丢弃账本——事件已经产生、但没有进入发送缓冲或最终没有送达，按「事件类别 × 原因」计数，`[{ kind, reason, count }]`。账本按 client 记、两条通道共用，在信封组装时刻结算：计数挂在**下一个组装出来的信封**上（主动期 fetch、离场 beacon 都是），随它走；没有丢弃时不带这个字段。离场拆批时只挂在第一个分片上，避免接收端重复累计。✅（2026-12-16）
+
+| kind               | 含义                                                                                          |
+| ------------------ | --------------------------------------------------------------------------------------------- |
+| `error` / `perf`   | 主通道的错误 / 性能事件                                                                       |
+| `behavior` / `api` | 行为通道的行为 / 成功请求事件                                                                 |
+| `other`            | 类别无法判定（离线缓存里解析不出事件的信封），以及账本条目数到上限后新组合的并入桶            |
+
+| reason            | 丢弃点                                                                                                                             |
+| ----------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
+| `dedup`           | 同一去重键超过 `maxDuplicateCount`（§3.4 指纹分工）                                                                                |
+| `sample`          | 采样未命中：perf 逐事件；behavior / api 按会话（§3.4 采样）                                                                        |
+| `filter`          | `ignoreErrors` / `allowUrls` / `denyUrls`、`filterXhrUrlRegExp`、`beforeDataReport` 钩子否决或抛错、`configReportUrl` 钩子取消发送 |
+| `consent`         | `requireConsent` 下未授予期间的行为 / 性能 / 成功请求事件                                                                          |
+| `budget`          | 行为事件超出单会话采集预算（§3.3）                                                                                                 |
+| `queue_overflow`  | 发送缓冲超出单组上限，丢最旧                                                                                                       |
+| `cache_overflow`  | 离线缓存到 50 条上限，淘汰最旧的一封                                                                                               |
+| `offline_expired` | 离线缓存超过 3 天过期                                                                                                              |
+| `rejected`        | 服务端 4xx（非 429 / 503）拒收，整批丢弃                                                                                           |
+| `serialize`       | 信封组装或序列化失败，整批丢弃                                                                                                     |
+
+`kind` 与 `reason` 的已知值是开放集合：schema 里是开放 string，新增取值不需要升版本。不记账的丢弃是「没有产生事件」或配置意图，不是丢数据——`disabled`、`silentXxx`、`track()` 的非法入参、`destroy()` 清掉的缓冲。
 
 ### 3.2 事件判别联合
 
@@ -91,9 +116,22 @@ zod schema 为单一事实来源，TS 类型由 zod 推导；SDK 发送端（生
 // | { behaviorType: 'track', name, props?, from: 'api' | 'declarative' }
 
 // ErrorPayload: type / message / name? / level? / stackFrames?[{url,func,line,column}] /
-//   errorId?(SDK 流量去重) / componentName? / resourceKind? /
+//   errorId?(SDK 流量去重) / componentName? / resourceKind? / mechanism? / handled? /
 //   http?: { method?, url?, status?, elapsedTime?, traceId?, reqData?, responseText? }
 ```
+
+`mechanism` 标错误是怎么被捕获的，`handled` 标业务有没有处理它。已知取值：
+
+| mechanism               | 捕获点                                        | handled                                                    |
+| ----------------------- | --------------------------------------------- | ---------------------------------------------------------- |
+| `manual`                | `captureException` / `captureMessage` / `log` | `true`（`captureException` 的 hint 可传 `handled: false`） |
+| `onerror`               | window `error` 事件的代码错误（含预采集回放） | `false`                                                    |
+| `onunhandledrejection`  | window `unhandledrejection`（含预采集回放）   | `false`                                                    |
+| `resource`              | 资源加载失败                                  | 不带（不是异常）                                           |
+| `http`                  | xhr / fetch 失败请求                          | 不带（不是异常）                                           |
+| `vue` / `react`         | 框架错误处理器 / ErrorBoundary                | `false`                                                    |
+
+`mechanism` 同样是开放 string。✅（2026-12-16）
 
 ### 3.3 LIMITS（结构约束进 schema，语义约束两端各自截断）
 
@@ -110,11 +148,12 @@ zod schema 为单一事实来源，TS 类型由 zod 推导；SDK 发送端（生
 | 单会话 behavior 事件      | 采集预算 500 条（仅计行为事件，到限丢新）；待发送缓冲超限丢最旧             | —                                       |
 | 接入层 body               | JSON 256KB（/api/sourcemaps 独立 20MB）；gzip 压缩输入 1MB、解压输出 2MB    | —                                       |
 | beacon 信封               | >64KB 按 UTF-8 字节拆批，每个事件恰好进入一个分片                           | —                                       |
+| context.dropped           | ≤64 条（事件类别 × 原因；到上限后新组合并入 `other`）                       | —                                       |
 
 ### 3.4 三份规格
 
 1. **指纹分工**：SDK errorId 是流量去重的键（`maxDuplicateCount` 兜底，默认每个键 2 次）。JS 类错误（含框架错误）的键 = type + name + message + 顶层帧位置（url 归一后的 `path:line:column`，数字路径段视为同一位置；没有堆栈时退回 message 级）——同一句报错在不同代码点抛出各占各的预算；手动日志的键 = tag + type + name + 归一后的 message（数字段换成占位符，同一个日志点的动态消息共用预算）。服务端 fingerprint = (type + message + 堆栈首帧 url:line:col) hash，用于分析分组。✅（SDK 侧键的口径，2026-12-16）
-2. **采样**：错误 100% 不采样；perf 按 `sampleRate` 逐事件过滤；行为按 `trackSampleRate`、成功请求按 `apiSampleRate`（默认 0.1）**按会话**决定——对 sessionId 做哈希得到桶位，同一会话整段采或整段不采（页面刷新、SDK 重新 init 都不变），track 与 api 各自分桶。✅（会话级，2026-12-16）
+2. **采样**：错误 100% 不采样；perf 按 `sampleRate` 逐事件过滤；行为按 `trackSampleRate`、成功请求按 `apiSampleRate`（默认 0.1）**按会话**决定——对 sessionId 做哈希得到桶位，同一会话整段采或整段不采（页面刷新、SDK 重新 init 都不变），track 与 api 各自分桶。生效的三个采样率随每个信封的 `context.sampleRates` 上报（§3.1），采样未命中的事件计入 `context.dropped`。✅（会话级，2026-12-16）
 3. **隐私目标**：默认脱敏（手机号/身份证/卡号/凭证/JWT → `[phone]` 等分类替换）+ 全字段截断；错误/性能与行为/API 信封均在出口兜底，服务端独立二次脱敏；`enablePrivacyMask` 默认开。出口兜底（`maskDeep`：标识键保留、凭证键下字符串/数值/数组整值遮蔽、时间戳区间的数值保留、先 mask 后截断、幂等）与 ingest 二次脱敏已落地（2026-10-10，PV/成功 API URL 剥 query）；声明式属性出口脱敏 + 采集端 LIMITS（键数/序列化体积）均已对齐。2026-12-15 口径修正：凭证键按「键名以凭证片段结尾」匹配（`apikey`、`access_token`、`session`、`cookie`、驼峰复合键均命中），文本侧支持 JSON 引号形态（`"password":"x"`），`@ : = % ! ,` 不再截断凭证值，Date/Map/Set/Error 出口降级为可读形态（[SDK-BEST-PRACTICE](./tasks/SDK-BEST-PRACTICE.md) C-01/02/03/12）。同日 PV url 的出口策略改为保留 hash 路由（`/app#/list` 是 SPA 的页面身份），剥掉路径 query 与路由自己的 query，页内锚点不保留；服务端 ingest 同一策略（C-18）。
 
 ### 3.5 版本演进纪律
@@ -122,6 +161,7 @@ zod schema 为单一事实来源，TS 类型由 zod 推导；SDK 发送端（生
 - `PROTOCOL_VERSION` 当前为 1；**加性演进**（只增字段/kind，不破坏既有结构），v1.1 行为域扩展未升版本。
 - **旧服务端兼容**：behavior/api 事件固定走独立信封组（不经 dsn 回落与 error 信封合并）；旧端拒绝该组时直接丢弃，不会连带错误/性能主通道。当前发送端没有按 4xx 内容剔除 kind 后重试的逻辑。
 - 当前 CH `kind` 列是 `LowCardinality(String)`，新增 kind 无需改枚举；将来若改为 Enum，迁移须先扩展允许值。
+- **新信息放 `context` 的可选字段或既有载荷的可选字段，不新增事件 `kind`**：`events` 是按 `kind` 的判别联合，旧服务端遇到不认识的 kind 会把整个信封判为非法，连同包里的错误、性能一起拒收；`context` 下不认识的字段会被剥掉，信封照收（2026-12-16 用改动前的 schema 实测：前者 `invalid_union_discriminator`，后者通过且真实事件保留）。丢弃计数因此是 `context.dropped` 而不是一个 `report` 事件。
 
 ## 4. HTTP API 契约
 

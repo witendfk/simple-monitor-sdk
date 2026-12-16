@@ -59,8 +59,9 @@ getDefaultMonitorClient().breadcrumb.getStack()
 ### 数据上报（`client.transport`）
 
 - `transport` — `TransportData` 实例，默认 client 的那份是 `getDefaultMonitorClient().transport`：
-  - `send(data)` — 核心上报入口。errorId 去重 → 钩子 → 进 BatchSender（批量 / gzip / 退避 / IndexedDB 兜底）；离场期自动切 sendBeacon。
+  - `send(data)` — 核心上报入口。errorId 去重 → 钩子 → 进 BatchSender（批量 / gzip / 退避 / IndexedDB 兜底）；离场期自动切 sendBeacon。途中被拦下的事件（去重 / 过滤 / 采样 / consent）逐笔记入丢弃账本。
   - `flush(): Promise<boolean>` — 立即发出全部缓冲并返回是否都被服务端确认（语义同 `client.flush`）。`beforeDataReport` 允许异步，入队可能晚于 `send()` 返回——`flush` 先等在途的 `send` 走完入队，「上报后立刻 flush」不漏发。
+  - `recordDrop(kind, reason, count = 1)` — 记一笔丢弃账（见下文「丢弃账本」）。采集层在进发送管道之前拦下的事件从这里记账。
   - `bindOptions(options)` — 绑定 dsn / apikey / trackDsn / release / env 及各 hook。
   - `isSdkTransportUrl(targetUrl)` — 判断某 URL 是否为 SDK 自身上报地址（避免监听到自己的请求）。
   - `getAuthInfo()` / `getTrackerId()` — 读取认证信息。
@@ -90,6 +91,14 @@ getDefaultMonitorClient().breadcrumb.getStack()
 - `hashCode(str)` — 字符串哈希。
 - `getRealPageOrigin(url)` — 页面来源规范化，用于指纹稳定。
 
+### 丢弃账本与采样率上报
+
+事件产生了却没有发出去，SDK 不会让它无声无息地消失：
+
+- **丢弃账本**（`context.dropped`）：按「事件类别 × 丢弃原因」计数，随下一个组装的信封上报（主动期 fetch、离场 beacon 都是；没有丢弃时不带这个字段）。错误/性能通道、行为通道与离线缓存共用一本账，所以一笔丢弃只出现一次。原因：`dedup`（去重超限）、`sample`（采样未命中）、`filter`（`ignoreErrors` / `allowUrls` / `denyUrls`、`filterXhrUrlRegExp`、`beforeDataReport` 钩子否决或抛错、`configReportUrl` 取消发送）、`consent`（未授予期间被拦的行为 / 性能 / 成功请求）、`budget`（行为事件超出单会话预算）、`queue_overflow`（发送缓冲超限丢最旧）、`cache_overflow` / `offline_expired`（离线缓存淘汰 / 过期）、`rejected`（服务端 4xx 拒收整批）、`serialize`（信封组装或序列化失败）。`disabled`、`silentXxx`、`destroy()` 清掉的缓冲不记账——那是「没有产生事件」或配置意图，不是丢数据。
+- **采样率上报**（`context.sampleRates`）：生效的 `sampleRate` / `apiSampleRate` / `trackSampleRate` 随每个信封上报，键名与 init 选项同名。接收端据此把「收到的量」换算回「发生的量」。
+- 两者都是协议的加性扩展字段，旧服务端不认识会剥掉，信封照收。字段定义与取值表见 [docs/SPEC.md §3.1](../../docs/SPEC.md)。同页多实例共用一份离线缓存时，缓存的丢弃全部记在先建立的那个实例上——总数不错，归属是近似的。
+
 ### 数据转换（`transformData`）
 
 - `httpTransform(data)` — 把 `MonitorHttp` 转成统一的 `ReportDataType`。
@@ -117,7 +126,7 @@ getDefaultMonitorClient().breadcrumb.getStack()
 以下入口都在**调用时**才取默认 client（导入本包不创建实例）：
 
 - `log({ message, tag?, level?, ex?, type? })` — 手动上报日志。Error 对象会自动提取堆栈；同时写入用户行为栈。
-- `captureException(err, hint?)` / `captureMessage(message, hint?)` — 手动捕获异常 / 上报消息；`hint.level` 缺省 `warning`，`hint.tag` 进 `customTag`。手动捕获不受 `ignoreErrors` / `allowUrls` / `denyUrls` 过滤。
+- `captureException(err, hint?)` / `captureMessage(message, hint?)` — 手动捕获异常 / 上报消息；`hint.level` 缺省 `warning`，`hint.tag` 进 `customTag`。手动捕获不受 `ignoreErrors` / `allowUrls` / `denyUrls` 过滤。手动上报的错误带 `mechanism: 'manual'`、`handled: true`——接住了但只是吞掉 / 降级时传 `hint.handled: false`，接收端才分得清「已处理的记录」和「漏出去的异常」。自动捕获的取值：window `error` 是 `onerror`、`unhandledrejection` 是 `onunhandledrejection`（均 `handled: false`）；资源加载失败是 `resource`、请求失败是 `http`（不是异常，不带 `handled`）；框架错误处理器是 `vue` / `react`（`handled: false`）。
 - `track(name, props?)` — 代码埋点（`name` ≤128 字符，`props` 键数 ≤32、序列化 ≤2KB，超限丢弃）。
 - `time(name)` — 代码测速，返回 `end` 函数，调用时上报 `track` 事件（`props.durationMs`）。
 - `flush(timeout?)` — 立即发出缓冲，返回是否都被服务端确认（语义同 `client.flush`）。
@@ -132,7 +141,8 @@ getDefaultMonitorClient().breadcrumb.getStack()
 
 ```
 原始事件 → transformData 转换 → transportData.send
-  → 组装协议 v1 信封 → errorId 去重
+  → 过滤 / consent / 采样（被拦下的记账）→ errorId 去重（超限的记账）
+  → 组装协议 v1 信封（采样率与丢弃账本在这里落信封）
   → BatchSender（批量 / gzip / 退避重试 / IndexedDB 离线兜底；离场 sendBeacon）→ 服务端
 ```
 
@@ -142,7 +152,7 @@ getDefaultMonitorClient().breadcrumb.getStack()
 
 ## 可靠性与隐私边界（2026-09-30 复审，同日修复后更新）
 
-- 离场使用 `sendBeacon` 尽力发送，不能保证送达；IndexedDB 缓存重放已改为**确认服务端 2xx 才删除**对应信封，网络失败/非 2xx 保留待下轮（`src/idbCache.ts` drain/deleteById、`src/batchSender.ts` replay）——堆积由上限 50 条（丢最老）与 3 天过期兜底，不会无限增长。错误/性能通道与行为通道共用一份缓存，重放按页面单飞，`online` 不会让同一条缓存发两遍。
+- 离场使用 `sendBeacon` 尽力发送，不能保证送达；IndexedDB 缓存重放已改为**确认服务端 2xx 才删除**对应信封，网络失败/非 2xx 保留待下轮（`src/idbCache.ts` drain/deleteById、`src/batchSender.ts` replay）——堆积由上限 50 条（丢最老）与 3 天过期兜底，不会无限增长；被淘汰和过期的信封按里面的事件计数，进丢弃账本。错误/性能通道与行为通道共用一份缓存，重放按页面单飞，`online` 不会让同一条缓存发两遍。
 - 离场时按 dsn 逐组投递（多个上报地址各发各的 beacon）；`destroy()` 之后不再有任何发送行为：在途重试停止、不落缓存、`online` 不再触发重放，`pagehide` / `pageshow` / `visibilitychange` 离场监听一并摘除。
 - `flush()` 的结果是「缓冲里的事件是否都被服务端确认」，不是「请求发过了」：重试耗尽后事件进了离线缓存，对 `flush` 来说仍是 `false`。同组请求在途时 `flush` 不并发、也不放弃——等在途结束再把期间新入队的一并发出去，在途那次的失败同样计入结果。
 - 导入本包没有副作用：不创建默认实例、不挂任何监听（十包均声明 `"sideEffects": false`，由 `test/web/importSideEffects.test.ts` 从行为上验证）。

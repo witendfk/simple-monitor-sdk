@@ -86,6 +86,9 @@ export function buildBehaviorEnvelope(
       // 与主信封一致：setUser / setTag 对行为信封同样生效
       user: ctx.user,
       tags: ctx.tags,
+      // 生效的采样率与丢弃账本同样走共用基座（H-03 / H-02）
+      sampleRates: ctx.sampleRates,
+      dropped: ctx.dropped,
     },
     events,
   }

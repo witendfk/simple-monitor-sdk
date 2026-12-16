@@ -73,6 +73,10 @@ export const ErrorPayloadSchema = z.object({
   resourceKind: z.enum(['script', 'image', 'css', 'media', 'other']).optional(),
   /** SPA 路由视图标识（采集时刻打标，M3）：错误可归因到具体路由页 */
   viewId: z.string().optional(),
+  /** 怎么被捕获的（H-06）：已知值 manual / onerror / onunhandledrejection / resource / http / vue / react，开放 string */
+  mechanism: z.string().optional(),
+  /** 业务有没有处理它：手动上报缺省 true，全局处理器与框架错误处理器为 false；非异常类错误不带 */
+  handled: z.boolean().optional(),
   http: HttpPayloadSchema.optional(),
 })
 
@@ -222,6 +226,28 @@ export const EventSchema = z.discriminatedUnion('kind', [
  * 信封：一次网络请求的传输单元
  * ------------------------------------------------------------------ */
 
+/**
+ * 生效的采样率（H-03，docs/SPEC.md §3.1）：键名与 SDK init 选项同名。
+ * 接收端据此把「收到的量」换算回「发生的量」。
+ */
+export const SampleRatesSchema = z.object({
+  sampleRate: z.number().min(0).max(1).optional(),
+  apiSampleRate: z.number().min(0).max(1).optional(),
+  trackSampleRate: z.number().min(0).max(1).optional(),
+})
+
+/**
+ * 丢弃账本单条（H-02，docs/SPEC.md §3.1）：事件已经产生但没有发出去，按「事件类别 × 丢弃原因」计数。
+ * kind 已知值 error / perf / behavior / api / other；reason 已知值 dedup / sample / filter / consent /
+ * budget / queue_overflow / cache_overflow / offline_expired / rejected / serialize。
+ * 两者都是开放 string：新增取值不需要升版本；旧接收端不认识整个字段，剥掉后信封照收。
+ */
+export const DropEntrySchema = z.object({
+  kind: z.string(),
+  reason: z.string(),
+  count: z.number().int().nonnegative(),
+})
+
 export const TransportEnvelopeSchema = z.object({
   protocolVersion: z.literal(PROTOCOL_VERSION),
   /** SDK 发送时刻 ms（离线重放时与 event 内 time / 服务端 receiveAt 三方对照） */
@@ -259,6 +285,10 @@ export const TransportEnvelopeSchema = z.object({
       .optional(),
     /** 自由标签（setTag，S1 加性扩展） */
     tags: z.record(z.string(), z.string()).optional(),
+    /** 生效的三个采样率（H-03 加性扩展）：两类信封都带 */
+    sampleRates: SampleRatesSchema.optional(),
+    /** 丢弃账本（H-02 加性扩展）：挂在下一个组装的信封上随它走，没有丢弃时不带 */
+    dropped: z.array(DropEntrySchema).max(LIMITS.maxDropEntries).optional(),
   }),
   events: z.array(EventSchema).min(1).max(LIMITS.maxEventsPerEnvelope),
 })
@@ -281,6 +311,8 @@ export type BehaviorPayload = z.infer<typeof BehaviorPayloadSchema>
 export type ApiEvent = Extract<MonitorEvent, { kind: 'api' }>
 export type ApiPayload = z.infer<typeof ApiPayloadSchema>
 export type TransportEnvelope = z.infer<typeof TransportEnvelopeSchema>
+export type SampleRates = z.infer<typeof SampleRatesSchema>
+export type DropEntry = z.infer<typeof DropEntrySchema>
 
 /* ------------------------------------------------------------------ *
  * 便捷校验入口

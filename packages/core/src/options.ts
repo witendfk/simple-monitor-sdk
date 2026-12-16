@@ -80,15 +80,17 @@ export class Options {
       this.maxDuplicateCount = Number(maxDuplicateCount)
     }
     if (validateOption(sampleRate, 'sampleRate', 'number')) {
-      const r = Number(sampleRate)
-      // 越界值收敛到 [0,1]
-      this.sampleRate = Math.min(1, Math.max(0, r))
+      this.sampleRate = boundRate(Number(sampleRate), 'sampleRate', this.sampleRate)
     }
     if (validateOption(trackSampleRate, 'trackSampleRate', 'number')) {
-      this.trackSampleRate = Math.min(1, Math.max(0, Number(trackSampleRate) || 0))
+      this.trackSampleRate = boundRate(
+        Number(trackSampleRate),
+        'trackSampleRate',
+        this.trackSampleRate
+      )
     }
     if (validateOption(apiSampleRate, 'apiSampleRate', 'number')) {
-      this.apiSampleRate = Math.min(1, Math.max(0, Number(apiSampleRate) || 0))
+      this.apiSampleRate = boundRate(Number(apiSampleRate), 'apiSampleRate', this.apiSampleRate)
     }
     validateOption(disabled, 'disabled', 'boolean') && (this.disabled = !!disabled)
     const ignoreErrorsBound = this.bindPatternArray(ignoreErrors, 'ignoreErrors')
@@ -133,6 +135,19 @@ export class Options {
 
 /** client 内部引用别名（避免与 InitOptions 命名混淆） */
 export type ClientOptions = Options
+
+/**
+ * 采样率入参收敛到 [0,1]；NaN / Infinity 是非法值，不是「越界」：
+ * `Math.min(1, Math.max(0, NaN))` 还是 NaN，逐事件判定 `Math.random() < NaN` 恒假，
+ * 性能上报就此静默停发（C-26）。非法值按「忽略这一项」处理——保留原值并报错。
+ */
+function boundRate(value: number, name: string, fallback: number): number {
+  if (!Number.isFinite(value)) {
+    logger.error(`${name}期望传入 0~1 之间的有限数，收到 ${value}，已忽略`)
+    return fallback
+  }
+  return Math.min(1, Math.max(0, value))
+}
 
 /** W3C Trace Context：version 00 + 32hex traceId + 16hex spanId + flags 01 */
 export function createTraceParent(): string {

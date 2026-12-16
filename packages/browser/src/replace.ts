@@ -114,7 +114,8 @@ export function replayPrecollected(client: MonitorClient): void {
     }
   }
   if (dropped > 0) {
-    // logger 默认关着：丢了多少要进数据，而不只是控制台。这条面包屑随之后的错误信封上报
+    // logger 默认关着：丢了多少要进数据，而不只是控制台。这条面包屑随之后的错误信封上报，
+    // 计数同时进丢弃账本（H-02）
     const message = `SDK 初始化之前有 ${dropped} 条错误超出预采集队列上限，未上报`
     client.breadcrumb.push({
       type: BreadCrumbTypes.CUSTOMER,
@@ -123,6 +124,7 @@ export function replayPrecollected(client: MonitorClient): void {
       level: Severity.Warning,
       time: getTimestamp(),
     })
+    client.transport.recordDrop('error', 'queue_overflow', dropped)
     logger.warn(`[precollect] ${message}`)
   }
 }

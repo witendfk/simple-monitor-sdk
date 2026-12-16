@@ -48,6 +48,9 @@ function reportVueError(
     getComponentName(instance)
   // 错误来源标记（render / setup hook / lifecycle hook 等），旧字段名 propsData 语义错位已废弃
   ;(parsed as ReportDataType & { errorInfo?: string }).errorInfo = info
+  // 到达 app 级错误处理器的是业务没接住的错误（H-06）
+  parsed.mechanism = 'vue'
+  parsed.handled = false
 
   client.breadcrumb.push({
     type: BreadCrumbTypes.VUE,

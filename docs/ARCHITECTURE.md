@@ -37,7 +37,7 @@ SDK（十包）──POST /report/batch──▶ 接入层（zod 校验 + 限流
 types / shared（契约） → utils（AOP replaceOld、微任务队列、mask 脱敏、堆栈解析、日志）
   → protocol（zod schema + LIMITS，两端共用）
   → core（MonitorClient 类：事件总线、面包屑环形栈、errorId 去重、信封组装、
-         BatchSender 批量传输、IndexedDB 缓存、SessionManager、采样）
+         BatchSender 批量传输、IndexedDB 缓存、SessionManager、采样、丢弃账本）
   → 端侧：browser（唯一 instrumentation 层：xhr/fetch/history/console 补丁、
             错误捕获、行为采集、白屏检测）
           web-performance（纯性能计算引擎：自研 Web Vitals + NT/RT/FPS/LongTask）
@@ -52,11 +52,11 @@ types / shared（契约） → utils（AOP replaceOld、微任务队列、mask �
 
 ### 2.2 三条数据流
 
-**错误**：原生补丁/监听（init 之前由 loader 预采集，装配时回放）→ triggerHandlers 事件总线（handler：silent 检查 → transform 规范化 → 进面包屑 → 条件 send）→ transportData（errorId 抑制客户端重复上报 → 组装信封 + 面包屑 + deviceInfo → 通道状态机选择）→ BatchSender（5s/10 条 flush，gzip，退避重试）→ 失败进 IndexedDB（HTTP 2xx 后删除；sendBeacon 仅尽力送达）。
+**错误**：原生补丁/监听（init 之前由 loader 预采集，装配时回放）→ triggerHandlers 事件总线（handler：silent 检查 → transform 规范化 → 进面包屑 → 条件 send）→ transportData（过滤 / consent / 采样 → errorId 抑制客户端重复上报 → 组装信封 + 面包屑 + deviceInfo → 通道状态机选择）→ BatchSender（5s/10 条 flush，gzip，退避重试）→ 失败进 IndexedDB（HTTP 2xx 后删除；sendBeacon 仅尽力送达）。错误事件带 `mechanism`（怎么被捕获的）与 `handled`（业务有没有处理它）；途中被拦下或最终没送达的事件记入丢弃账本（`core/drops.ts`），组装信封时结账，随 `context.dropped` 上报；生效的采样率随 `context.sampleRates` 上报（[SPEC §3.1](./SPEC.md)）。
 
 **性能**：PerformanceObserver（buffered + firstHiddenTime 过滤）→ web-performance MetricsStore → reportCallback（普通 rIC / 紧急同步）→ web 门面转 core 传输（不去重；门面把 IMetrics 的 value / score / detail 原样交 core，对象型主值的指标保持扁平——2026-12-15 前只传 value，全指标评分与长任务三档在门面形态下丢失）。批量形态（门面默认）的离场上报是编排层的一次 flush：先跑各指标登记的定稿器（CLS / LCP / INP / LongTask / FPS / RT 终值入库），再取走尚未上报的指标紧急上报——按指标记已报，来回切标签不重报、晚采到的不丢（2026-12-15；此前指标各自监听 hidden 且与 flush 的先后取决于注册顺序，关标签同批重复 4 次、INP 终值丢失）。
 
-**行为**：browser 采集升格（PV/停留/曝光/data-track）+ core `track()/time()` → BehaviorTracker（按会话采样：对 sessionId 分桶，track / api 各自决定 + 独立信封组 + 离场生命周期：hidden/pagehide → 立即 beacon 排空，visible/pageshow → 恢复缓冲）→ 独立于 error/perf 主通道发送。行为/API 信封出口与主通道同一套脱敏（PV/成功 API URL 剥 query + maskDeep）；成功 API 不占行为采集预算（2026-10-10）。
+**行为**：browser 采集升格（PV/停留/曝光/data-track）+ core `track()/time()` → BehaviorTracker（按会话采样：对 sessionId 分桶，track / api 各自决定 + 独立信封组 + 离场生命周期：hidden/pagehide → 立即 beacon 排空，visible/pageshow → 恢复缓冲）→ 独立于 error/perf 主通道发送。行为/API 信封出口与主通道同一套脱敏（PV/成功 API URL 剥 query + maskDeep）；成功 API 不占行为采集预算（2026-10-10）。consent 拦截、采样未命中、预算耗尽以及通道内的丢弃都记入 client 的丢弃账本，随下一个组装的信封（任一通道）上报。
 
 ### 2.3 已验证的正确设计（重构/演进时保留）
 

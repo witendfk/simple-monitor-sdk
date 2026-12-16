@@ -39,7 +39,8 @@ init({
 - **防自循环**：SDK 自身的 `/report` 被 `isSdkTransportUrl` 拦截
 - **只装一次**：原生包装与监听每页只装一次，重复 init 不叠层；事件在发生时交给当前绑定的 client
 - **可停止、可重来**：`destroy()` 解绑后包装直通（宿主行为不变），同一页面可以重新 init
-- **init 之前的错误可补报**：`precollect()` 只挂 `error` / `unhandledrejection` 入队；`init` 装配采集器时封存队列，按发生时刻回放到正式通道（静默开关、过滤、去重照样生效）。队列上限 100 条，超出的条数以一条面包屑随错误上报
+- **init 之前的错误可补报**：`precollect()` 只挂 `error` / `unhandledrejection` 入队；`init` 装配采集器时封存队列，按发生时刻回放到正式通道（静默开关、过滤、去重照样生效）。队列上限 100 条，超出的条数以一条面包屑随错误上报，并计入丢弃账本
+- **错误带来源标记**：全局处理器捕获的带 `mechanism`——window `error` 是 `onerror`、`unhandledrejection` 是 `onunhandledrejection`（两者 `handled: false`），资源加载失败是 `resource`、请求失败是 `http`（不是异常，不带 `handled`）。`filterXhrUrlRegExp` 命中的失败请求不监控，但计入丢弃账本（`error × filter`）
 - **钩子 try-catch**：单点失败不阻断主链路
 - **采样不伤原响应**：响应体采样用的克隆体与原响应同寿命。Node 自带的 fetch（undici）会在克隆体被回收时取消原响应里那条分支，业务晚读的响应会因此失效（C-24）；以原响应为键持有克隆体后不再发生，原响应被丢弃时两边一起回收
 - **silentXxx 开关**：`silentError` / `silentXhr` / `silentFetch` / `silentConsole` / `silentDom` / `silentHistory` / `silentUnhandledrejection`

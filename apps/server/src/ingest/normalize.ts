@@ -11,8 +11,16 @@
  *  5. 服务端 fingerprint：type + message + 堆栈首帧位置——分析精度高于
  *     SDK 的 message 级 errorId（流量侧粗、分析侧细，两层分工）。
  *     注意脱敏先于指纹：分组基于脱敏后文本，同一错误跨 SDK 版本分组稳定。
+ *  6. 协议加性字段原样保留（H-02 / H-03 / H-06）：error 的 mechanism / handled 落到事件上；
+ *     信封级的 sampleRates / dropped 保留在归一化结果里。只到这一层——落库列未扩展。
  */
-import type { TransportEnvelope, ErrorEvent, StackFrame } from '@simple-monitor/protocol'
+import type {
+  TransportEnvelope,
+  ErrorEvent,
+  StackFrame,
+  SampleRates,
+  DropEntry,
+} from '@simple-monitor/protocol'
 import { LIMITS } from '@simple-monitor/protocol'
 import { mask, maskDeep, stripPageViewUrl, stripUrlQuery } from '@simple-monitor/utils'
 
@@ -45,6 +53,10 @@ export interface NormalizedEvent {
     componentName?: string
     /** 资源错误细分（M7.5 P2 error_events 独立列） */
     resourceKind?: string
+    /** 怎么被捕获的（H-06）：manual / onerror / onunhandledrejection / resource / http / vue / react */
+    mechanism?: string
+    /** 业务有没有处理它（H-06）：手动上报 true，全局处理器与框架错误处理器 false */
+    handled?: boolean
     stackFrames: StackFrame[]
     http?: {
       method?: string
@@ -73,6 +85,10 @@ export interface NormalizeResult {
   events: NormalizedEvent[]
   /** 校验通过但归一后无有效内容的载荷（计数观测用，不入死信——协议已拦截大部分） */
   rejected: number
+  /** 生效的三个采样率（H-03，信封 context.sampleRates 原样保留）：换算「收到的量 ↔ 发生的量」用 */
+  sampleRates?: SampleRates
+  /** SDK 丢弃账本（H-02，信封 context.dropped 原样保留） */
+  dropped?: DropEntry[]
 }
 
 const MESSAGE_MAX = LIMITS.message
@@ -161,6 +177,8 @@ export function normalizeEnvelope(envelope: TransportEnvelope): NormalizeResult 
           fingerprint: computeFingerprint(fingerprintSource),
           componentName: event.error.componentName ? mask(event.error.componentName) : undefined,
           resourceKind: event.error.resourceKind,
+          mechanism: event.error.mechanism,
+          handled: event.error.handled,
           stackFrames,
           http,
         },
@@ -223,5 +241,11 @@ export function normalizeEnvelope(envelope: TransportEnvelope): NormalizeResult 
     }
   }
 
-  return { events, rejected }
+  const { sampleRates, dropped } = envelope.context
+  return {
+    events,
+    rejected,
+    ...(sampleRates ? { sampleRates } : {}),
+    ...(dropped ? { dropped } : {}),
+  }
 }

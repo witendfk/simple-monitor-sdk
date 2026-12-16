@@ -5,8 +5,10 @@
  *  - 独立 BatchSender 实例：行为信封不与 error/perf 混组（ADR-8 兼容双保险）；
  *  - 采样：trackSampleRate（行为域）/ apiSampleRate（成功请求明细）按会话决定（sampling.ts），
  *    错误主通道不受影响；
- *  - 防风暴：单会话 behavior 事件上限（LIMITS.maxBehaviorPerSession，超出静默丢弃）；
+ *  - 防风暴：单会话 behavior 事件上限（LIMITS.maxBehaviorPerSession，超出记账丢弃）；
  *    track props 键数/序列化体积截断（LIMITS.trackPropsKeys / trackPropsBytes）。
+ *  - 丢弃记账（H-02）：consent 拦截 / 采样未命中 / 预算耗尽与通道内的丢弃都记到 client 的账本上，
+ *    随下一个组装的信封（任一通道）上报。
  *
  * DOM 侧采集（PV/停留/曝光/声明式委托/白屏）在 browser/behaviors.ts，
  * 通过本类实例上报；代码埋点 track()/time() 由 MonitorClient 转发到这里。
@@ -18,6 +20,7 @@ import { BatchSender } from './batchSender'
 import { bindChannelLifecycle } from './lifecycle'
 import { buildBehaviorEnvelope, type BehaviorEnvelopeContext } from './behaviorEnvelope'
 import { isSessionSampled } from './sampling'
+import type { DropReason } from './drops'
 
 export interface BehaviorTrackerDeps {
   /** 发送 dsn 取值器（惰性：bindOptions 后才有 trackDsn） */
@@ -36,6 +39,8 @@ export interface BehaviorTrackerDeps {
   readonly isDisabled?: () => boolean
   /** 全局属性取值器（setTag → track 事件级 tags，分析维度用） */
   readonly getTags?: () => Record<string, string>
+  /** 丢弃记账（H-02）：记到 client 的账本上，随下一个组装的信封上报 */
+  readonly recordDrop: (kind: string, reason: DropReason, count?: number) => void
 }
 
 /**
@@ -95,6 +100,9 @@ export class BehaviorTracker {
         )
         return { dsn: payloads[0].dsn, envelope }
       },
+      // 通道内的丢弃（缓冲溢出 / 服务端拒收 / 序列化失败…）按事件类别记账（H-02）
+      classify: (data) => String((data as { kind?: unknown }).kind ?? 'other'),
+      onDrop: (kind, reason, count) => this.deps.recordDrop(kind, reason, count),
     })
     // 离场生命周期（与 transportData 主通道同语义，§3.3 P1）：hidden/pagehide →
     // 立即 beacon 排空缓冲（此前无绑定，缓冲事件在关页时随 5s 定时器一起丢失）；
@@ -115,10 +123,14 @@ export class BehaviorTracker {
       logger.debug(
         `[consent] 未授予，拦截 behavior: ${behavior.behaviorType}${'name' in behavior ? `:${String(behavior.name)}` : ''}`
       )
+      this.deps.recordDrop('behavior', 'consent')
       return
     }
     // 会话级采样（H-04）：同一会话要么整段采、要么整段不采，漏斗 / 路径这类需要连续性的分析不被砍半
-    if (!isSessionSampled(this.deps.getSessionId(), 'track', this.deps.getTrackSampleRate())) return
+    if (!isSessionSampled(this.deps.getSessionId(), 'track', this.deps.getTrackSampleRate())) {
+      this.deps.recordDrop('behavior', 'sample')
+      return
+    }
     // 声明式入口（data-track-props）与代码埋点在此统一对齐 LIMITS（§3.3 P2）：
     // name ≤128 / props 键数 ≤32 / 序列化 ≤2KB——超限丢 props 而非整包拒绝
     const normalized =
@@ -139,9 +151,13 @@ export class BehaviorTracker {
     // consent 门控（S1）：未授予前成功 API 明细不发送
     if (this.deps.isConsentGranted && !this.deps.isConsentGranted()) {
       logger.debug(`[consent] 未授予，拦截 api 明细: ${api.method} ${api.url}`)
+      this.deps.recordDrop('api', 'consent')
       return
     }
-    if (!isSessionSampled(this.deps.getSessionId(), 'api', this.deps.getApiSampleRate())) return
+    if (!isSessionSampled(this.deps.getSessionId(), 'api', this.deps.getApiSampleRate())) {
+      this.deps.recordDrop('api', 'sample')
+      return
+    }
     this.enqueue({ kind: 'api', api })
   }
 
@@ -152,7 +168,11 @@ export class BehaviorTracker {
     // 单会话行为预算只计 behavior 事件（§3.3 P2）：成功 API 是体量大头，挤占预算会让
     // 埋点在富请求页面上提前枯竭；API 只受独立采样与发送缓冲自限（丢最旧）约束
     if (event.kind === 'behavior') {
-      if (this.count >= LIMITS.maxBehaviorPerSession) return
+      // 预算是防风暴的硬闸，到限之后的行为事件整段不再采集——必须让接收端知道（H-02）
+      if (this.count >= LIMITS.maxBehaviorPerSession) {
+        this.deps.recordDrop('behavior', 'budget')
+        return
+      }
       this.count += 1
     }
     this.sender.add(dsn, event as unknown as Record<string, unknown>)

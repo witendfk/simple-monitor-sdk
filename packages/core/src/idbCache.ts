@@ -6,7 +6,10 @@
  * 重放确认 2xx 才删除：堆积上限由 MAX_ENTRIES 兜底（服务端长期不可达时丢最老），
  * 不会因「失败保留」无限增长；重复发送由服务端 errorId 去重消化（待落地，§3.7）。
  * indexedDB 不可用（SSR/测试 node/隐私模式）整体 no-op，调用方无感。
+ * 缓存里的丢弃（超上限淘汰 / 过期）经 onDrop 按信封内事件的类别上账（H-02）。
  */
+import type { DropReason } from './drops'
+import { tallyEnvelopeEvents } from './drops'
 
 /** 单条缓存信封 */
 export interface CachedEnvelope {
@@ -24,6 +27,8 @@ const EXPIRE_MS = 3 * 24 * 60 * 60 * 1000
 
 export class EnvelopeCache {
   private dbPromise: Promise<IDBDatabase | null> | null = null
+  /** 丢弃回调：缓存信封被淘汰 / 过期时调用（kind 按信封内事件类别计） */
+  onDrop?: (kind: string, reason: DropReason, count: number) => void
 
   private available(): boolean {
     try {
@@ -79,16 +84,24 @@ export class EnvelopeCache {
   async save(dsn: string, json: string): Promise<void> {
     const count = (await this.tx('readonly', (s) => s.count())) ?? 0
     if (count >= MAX_ENTRIES) {
-      await this.deleteOldest()
+      const evicted = await this.deleteOldest()
+      if (evicted) this.reportDropped(evicted.json, 'cache_overflow')
     }
     await this.tx('readwrite', (s) => s.add({ dsn, json, sentAt: Date.now() }))
   }
 
-  /** 删除最老一条（keyPath 自增主键 id 最小者） */
-  private async deleteOldest(): Promise<void> {
+  /** 一封缓存信封被丢弃：按里面事件的类别计数，交给丢弃回调 */
+  private reportDropped(json: string, reason: DropReason): void {
+    if (typeof this.onDrop !== 'function') return
+    for (const [kind, count] of tallyEnvelopeEvents(json)) this.onDrop(kind, reason, count)
+  }
+
+  /** 删除最老一条（keyPath 自增主键 id 最小者）；返回被删的记录，没有记录或失败返回 null */
+  private async deleteOldest(): Promise<(CachedEnvelope & { id: number }) | null> {
     const db = await this.open()
-    if (!db) return
-    await new Promise<void>((resolve) => {
+    if (!db) return null
+    return new Promise<(CachedEnvelope & { id: number }) | null>((resolve) => {
+      let evicted: (CachedEnvelope & { id: number }) | null = null
       try {
         const transaction = db.transaction(STORE, 'readwrite')
         const store = transaction.objectStore(STORE)
@@ -96,15 +109,16 @@ export class EnvelopeCache {
         req.onsuccess = () => {
           const cursor = req.result
           if (cursor) {
+            evicted = cursor.value as CachedEnvelope & { id: number }
             cursor.delete()
           }
           // 只删最老一条：无论是否命中，结束
         }
-        req.onerror = () => resolve()
-        transaction.oncomplete = () => resolve()
-        transaction.onerror = () => resolve()
+        req.onerror = () => resolve(null)
+        transaction.oncomplete = () => resolve(evicted)
+        transaction.onerror = () => resolve(null)
       } catch {
-        resolve()
+        resolve(null)
       }
     })
   }
@@ -122,6 +136,7 @@ export class EnvelopeCache {
     for (const e of all) {
       if (now - e.sentAt >= EXPIRE_MS) {
         await this.deleteById(e.id)
+        this.reportDropped(e.json, 'offline_expired')
       } else {
         kept.push(e)
       }

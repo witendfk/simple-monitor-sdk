@@ -26,6 +26,20 @@ export interface TransportDataType {
 
 export type FinalReportType = ReportDataType | PerformanceReportData
 
+/**
+ * 错误的捕获机制（H-06，wire 上是 error.mechanism）：
+ * manual（手动上报）/ onerror / onunhandledrejection（全局处理器）/ resource（资源加载失败）/
+ * http（请求失败）/ vue / react（框架错误处理器）
+ */
+export type ErrorMechanism =
+  | 'manual'
+  | 'onerror'
+  | 'onunhandledrejection'
+  | 'resource'
+  | 'http'
+  | 'vue'
+  | 'react'
+
 export interface ReportDataType {
   type?: string
   message?: string
@@ -54,6 +68,10 @@ export interface ReportDataType {
   customTag?: string
   /** SPA 路由视图标识（采集时刻打标，M3） */
   viewId?: string
+  /** 怎么被捕获的（H-06） */
+  mechanism?: ErrorMechanism
+  /** 业务有没有处理它：手动上报缺省 true，全局处理器与框架错误处理器为 false；非异常类错误不带 */
+  handled?: boolean
 }
 
 export function isReportDataType(data: FinalReportType): data is ReportDataType {

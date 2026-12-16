@@ -28,6 +28,7 @@ function makeTracker(): BehaviorTracker {
     getSessionId: () => 's', // 采样按会话决定（H-04）
     getTrackSampleRate: () => 1,
     getApiSampleRate: () => 1,
+    recordDrop: () => undefined, // 丢弃账（H-02）
   })
 }
 

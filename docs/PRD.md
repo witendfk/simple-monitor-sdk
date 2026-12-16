@@ -69,7 +69,8 @@
 | **HTTP 请求异常**      | 4xx/5xx/网络错误，附 method/url/status/elapsedTime/traceId；响应体安全采样（2048 截断 + 脱敏；克隆体与原响应同寿命）        | ✅                            |
 | **框架错误**           | Vue errorHandler / React ErrorBoundary，组件名解析（React 18 兼容）                                                         | ✅                            |
 | **白屏检测**           | load 后 2 秒 16 点视口采样（elementsFromPoint），命中全空判定白屏 → 独立错误事件；init 晚于 load 时从 init 起算                                  | ✅                            |
-| **指纹与去重**         | SDK errorId 去重（JS 类 = message + 出错位置）；服务端 fingerprint（type+message+堆栈首帧 url:line:col）分组，流量粗/分析细 | ✅                            |
+| **指纹与去重**         | SDK errorId 去重（JS 类 = message + 出错位置）；服务端 fingerprint（type+message+堆栈首帧 url:line:col）分组，流量粗/分析细；去重超限计入丢弃账本 | ✅                            |
+| **错误来源**             | 每条错误带 mechanism（manual / onerror / onunhandledrejection / resource / http / vue / react）与 handled（手动上报 true，全局处理器与框架处理器 false） | ✅（2026-12-17）                 |
 | **错误分组与发版回归** | 服务端按 fingerprint 聚合 count/firstSeen/lastSeen、记录 releases；按 release 过滤与 isNewInRelease 徽标尚未在查询 API 生效 | ✅ 分组；🚧 M8 发版过滤与徽标 |
 | **SourceMap 符号化**   | 构建后 CLI 上传（release+URL 精确/后缀匹配），错误堆栈还原为源码位置                                                        | ✅ ⚠️ 工件内存态、重启丢失（M7.5 P1 收口） |
 | **手动上报 API**       | captureException / captureMessage                                                                                           | 🚧（M8 前小切片）             |
@@ -131,8 +132,8 @@
 | **全埋点升格**    | PV/停留时长/曝光从面包屑升格为一等行为事件；面包屑继续承担错误上下文                                                                                    | ✅                                                 |
 | **声明式埋点**    | data-track（点击 + form submit capture 委托）/ data-expose（曝光）                                                                                      | ✅                                                 |
 | **曝光有效性**    | IntersectionObserver + 停留 ≥500ms + 同 selector 1s 节流 + 每 view 去重                                                                                 | ✅                                                 |
-| **按域采样**      | 错误 100% 不采样；行为 trackSampleRate / 成功请求 apiSampleRate 独立配置，按会话决定（整段采或不采）                                                    | ✅                                                 |
-| **防风暴 LIMITS** | name ≤128 / props ≤2KB 且键数 ≤32；单会话行为采集预算 500 条（仅计行为事件），到限丢新事件；待发送缓冲超限丢最旧；成功 API 不占行为预算，只受独立采样与发送缓冲上限约束 | ✅（2026-10-10 对齐声明式入口与预算口径）          |
+| **按域采样**      | 错误 100% 不采样；行为 trackSampleRate / 成功请求 apiSampleRate 独立配置，按会话决定（整段采或不采）；生效采样率随信封上报（§3.8）                      | ✅                                                 |
+| **防风暴 LIMITS** | name ≤128 / props ≤2KB 且键数 ≤32；单会话行为采集预算 500 条（仅计行为事件），到限丢新事件（计入丢弃账本）；待发送缓冲超限丢最旧（计入丢弃账本）；成功 API 不占行为预算，只受独立采样与发送缓冲上限约束 | ✅（2026-10-10 对齐声明式入口与预算口径）          |
 | **旧端兼容**      | 行为/api 固定独立信封组，旧服务端 4xx 只丢行为组，错误/性能主通道不受影响                                                                               | ✅                                                 |
 | **埋点分析**      | 事件浏览器 / 漏斗（windowFunnel）/ N 日留存（retention，按 trackerId）                                                                                  | 🚧 M9                                              |
 | **可视化圈选**    | 运营圈选配置埋点                                                                                                                                        | ✂️ 明确不做（选择器管理 + DOM 脆弱性成本远超收益） |
@@ -146,10 +147,11 @@
 | **批量信封**       | 5s / 10 条 flush；协议 v1 信封（protocolVersion/sentAt/auth/session/context/events）；手动 `flush(timeout)` 立即发出并返回是否全部确认   | ✅（手动 flush，2026-12-15）                                   |
 | **gzip 压缩**      | CompressionStream + 降级；服务端同时限制压缩输入（1MB）与解压输出（2MB）                                                                 | ✅（解压上限 2026-10-10）                                      |
 | **通道状态机**     | active/leaving 显式状态；错误/性能/行为/API 离场发送（按 dsn 逐组投递），>64KB 的 beacon 按 UTF-8 字节拆批且事件恰好进入一个分片；`destroy()` 后不再有任何发送行为（在途重试停止、不落缓存、`online` 不再重放） | ✅（行为通道离场与拆批修复，2026-10-10；逐组投递与 destroy 语义，2026-12-15） |
-| **失败重试**       | 指数退避，429/503 遵从 Retry-After，4xx 不重试直接弃                                                                                     | ✅                                                             |
-| **离线重放**       | IndexedDB 缓存，HTTP 2xx 后删除；上限 50 条丢最老 / 3 天过期；online 事件即时重放（页面级单飞，多通道共用一份缓存、不重复发送）。sendBeacon 仅能确认浏览器接受排队，不能确认服务端接收 | ✅（有界尽力送达）                                             |
-| **预采集**         | 异步加载 / 懒加载时 init 之前的错误由 loader 先接住，init 时按发生时刻回放；队列上限 100 条                                              | ✅（2026-12-16）                                               |
-| **采样率**         | sampleRate 采集层过滤（省流量也省内存）                                                                                                  | ✅                                                             |
+| **失败重试**       | 指数退避，429/503 遵从 Retry-After，4xx 不重试直接弃（计入丢弃账本）                                                                     | ✅                                                             |
+| **离线重放**       | IndexedDB 缓存，HTTP 2xx 后删除；上限 50 条丢最老 / 3 天过期（淘汰与过期计入丢弃账本）；online 事件即时重放（页面级单飞，多通道共用一份缓存、不重复发送）。sendBeacon 仅能确认浏览器接受排队，不能确认服务端接收 | ✅（有界尽力送达）                                             |
+| **预采集**         | 异步加载 / 懒加载时 init 之前的错误由 loader 先接住，init 时按发生时刻回放；队列上限 100 条（超出计入丢弃账本）                          | ✅（2026-12-16）                                               |
+| **采样率**         | sampleRate 采集层过滤（省流量也省内存）；生效的三个采样率随每个信封上报（`context.sampleRates`），传 NaN / Infinity 视为非法值、忽略并报错 | ✅                                                             |
+| **丢弃账本**             | 事件产生但没有发出的按「事件类别 × 原因」计数，随下一个信封的 `context.dropped` 上报：去重 / 采样 / 过滤 / consent / 行为预算 / 缓冲溢出 / 离线缓存淘汰与过期 / 服务端拒收 / 序列化失败 | ✅（2026-12-17）                 |
 | **Image 兜底通道** | 图片请求上报                                                                                                                             | ✂️ 放弃（204 对 Image 只触发 onerror，送达不可确认引入假成功） |
 
 ### 3.9 隐私与合规

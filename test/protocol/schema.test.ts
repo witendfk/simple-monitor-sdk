@@ -255,3 +255,90 @@ describe('protocol v1.1 行为域（M7 ADR-8 加性扩展）', () => {
     ).toBe(false)
   })
 })
+
+describe('protocol v1 加性扩展：丢弃账本 / 采样率 / 捕获机制（H-02 / H-03 / H-06）', () => {
+  const contextOf = (envelope: TransportEnvelope): Record<string, unknown> =>
+    envelope.context as unknown as Record<string, unknown>
+  const errorOf = (envelope: TransportEnvelope): Record<string, unknown> =>
+    (envelope.events[0] as unknown as { error: Record<string, unknown> }).error
+
+  it('没带新字段的信封（旧版 SDK）照常通过，解析后也不凭空长出来', () => {
+    const parsed = TransportEnvelopeSchema.parse(validEnvelope())
+    expect('dropped' in parsed.context).toBe(false)
+    expect('sampleRates' in parsed.context).toBe(false)
+    expect('mechanism' in errorOf(parsed)).toBe(false)
+    expect('handled' in errorOf(parsed)).toBe(false)
+  })
+
+  it('context.dropped 通过校验且解析后保留（H-02）', () => {
+    const envelope = validEnvelope()
+    const dropped = [{ kind: 'error', reason: 'dedup', count: 3 }]
+    contextOf(envelope).dropped = dropped
+
+    expect(TransportEnvelopeSchema.parse(envelope).context.dropped).toEqual(dropped)
+  })
+
+  it('dropped 是结构约束：条数超过 LIMITS.maxDropEntries / 计数为负 / 缺 reason 都拒收', () => {
+    expect(LIMITS.maxDropEntries).toBe(64)
+    const withDropped = (dropped: unknown[]): boolean =>
+      TransportEnvelopeSchema.safeParse({
+        ...validEnvelope(),
+        context: { ...validEnvelope().context, dropped },
+      }).success
+
+    const full = Array.from({ length: LIMITS.maxDropEntries }, (_, i) => ({
+      kind: 'error',
+      reason: `r${i}`,
+      count: 1,
+    }))
+    expect(withDropped(full)).toBe(true)
+    expect(withDropped([...full, { kind: 'error', reason: 'one too many', count: 1 }])).toBe(false)
+    expect(withDropped([{ kind: 'error', reason: 'dedup', count: -1 }])).toBe(false)
+    expect(withDropped([{ kind: 'error', count: 1 }])).toBe(false)
+  })
+
+  it('kind / reason 是开放 string：没见过的取值照收（新增取值不升版本）', () => {
+    const envelope = validEnvelope()
+    contextOf(envelope).dropped = [{ kind: 'brand-new-kind', reason: 'brand-new-reason', count: 1 }]
+
+    expect(TransportEnvelopeSchema.safeParse(envelope).success).toBe(true)
+  })
+
+  it('context.sampleRates 解析后保留；越界与 null 拒收（H-03）', () => {
+    const envelope = validEnvelope()
+    const sampleRates = { sampleRate: 0.5, apiSampleRate: 0.1, trackSampleRate: 1 }
+    contextOf(envelope).sampleRates = sampleRates
+    expect(TransportEnvelopeSchema.parse(envelope).context.sampleRates).toEqual(sampleRates)
+
+    const withRates = (rates: unknown): boolean =>
+      TransportEnvelopeSchema.safeParse({
+        ...validEnvelope(),
+        context: { ...validEnvelope().context, sampleRates: rates },
+      }).success
+    expect(withRates({ sampleRate: 0 })).toBe(true)
+    expect(withRates({ trackSampleRate: 1 })).toBe(true)
+    // NaN 序列化后的形态：SDK 侧保证不写，接收端不能把它当成 0 放过去
+    expect(withRates({ sampleRate: null })).toBe(false)
+    expect(withRates({ sampleRate: 1.5 })).toBe(false)
+    expect(withRates({ apiSampleRate: -0.1 })).toBe(false)
+  })
+
+  it('error.mechanism / error.handled 解析后保留；handled 只收布尔，mechanism 是开放 string（H-06）', () => {
+    const envelope = validEnvelope()
+    errorOf(envelope).mechanism = 'onerror'
+    errorOf(envelope).handled = false
+    const parsed = TransportEnvelopeSchema.parse(envelope)
+    expect(errorOf(parsed).mechanism).toBe('onerror')
+    expect(errorOf(parsed).handled).toBe(false)
+
+    errorOf(envelope).mechanism = 'brand-new-mechanism'
+    expect(TransportEnvelopeSchema.safeParse(envelope).success).toBe(true)
+    // 开放的是取值，不是类型
+    errorOf(envelope).mechanism = 42
+    expect(TransportEnvelopeSchema.safeParse(envelope).success).toBe(false)
+    errorOf(envelope).mechanism = 'onerror'
+
+    errorOf(envelope).handled = 'true' as unknown as boolean
+    expect(TransportEnvelopeSchema.safeParse(envelope).success).toBe(false)
+  })
+})

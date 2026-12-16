@@ -110,6 +110,8 @@ init({ dsn, apikey }) // 这段时间的错误按发生时刻补报
 
 同错误自动去重（`maxDuplicateCount`，默认 2 次）：JS 错误按「message + 出错位置」算同一个错误，手动日志按「tag + message」算。SDK 自身上报地址在 XHR/fetch 双通道均被识别并跳过（防自循环）。
 
+事件产生了却没有发出去的（去重超限、被过滤、采样未命中、离线缓存淘汰、服务端拒收等）按「事件类别 × 原因」计数，随下一个信封上报；生效的三个采样率随每个信封上报。每条错误带 `mechanism`（怎么被捕获的）与 `handled`（业务有没有处理它）。字段定义见 [SPEC §3](./docs/SPEC.md)。
+
 ### 性能监控（默认开）
 
 | 指标 | 说明 |
@@ -141,6 +143,9 @@ HTTP / 点击 / 路由 / console 自动入栈，随错误一起上报，便于�
 | `resourceTopN` | `number` | `10` | 慢资源 Top-N |
 | `maxBreadcrumbs` | `number` | — | 面包屑最大条数 |
 | `maxDuplicateCount` | `number` | `2` | 同错误去重阈值 |
+| `sampleRate` | `number` | `1` | 性能采样率 0~1（逐事件）；传 `NaN` / `Infinity` 视为非法，忽略并报错 |
+| `trackSampleRate` | `number` | `1` | 行为域采样率（按会话） |
+| `apiSampleRate` | `number` | `0.1` | 成功请求明细采样率（按会话） |
 | `silentXxx` | `boolean` | — | 静默各类采集（`silentError`/`silentXhr`/`silentFetch`/`silentConsole`/`silentDom`/`silentHistory`/`silentUnhandledrejection`/`silentVue`） |
 | `disabled` | `boolean` | `false` | 完全关闭上报（采集器仍装载） |
 

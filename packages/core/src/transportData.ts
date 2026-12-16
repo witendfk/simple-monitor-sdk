@@ -19,7 +19,7 @@ import type {
   ReportDataType,
 } from '@simple-monitor/types'
 import { isReportDataType, isPerformanceData } from '@simple-monitor/types'
-import type { TransportEnvelope } from '@simple-monitor/protocol'
+import type { SampleRates, TransportEnvelope } from '@simple-monitor/protocol'
 import {
   Queue,
   sanitizePageUrl,
@@ -36,6 +36,7 @@ import { SDK_VERSION, SDK_NAME } from '@simple-monitor/shared'
 import { toErrorEvent, toPerfEvent, buildEnvelope, type EnvelopeContext } from './envelope'
 import { BatchSender } from './batchSender'
 import { SessionManager } from './session'
+import { DropLedger, type DropReason } from './drops'
 import type { ClientOptions } from './options'
 import { bindChannelLifecycle } from './lifecycle'
 
@@ -91,6 +92,11 @@ export class TransportData implements ITransportData {
   private detachLifecycle: (() => void) | null = null
   /** 在途的 send 管道（beforePost 里的钩子可以是异步的，入队可能晚于 send 返回） */
   private readonly pendingSends = new Set<Promise<void>>()
+  /**
+   * 丢弃账本（H-02）：两条通道与离线缓存共用，信封组装时在 envelopeBase() 结账。
+   * 行为通道经 recordDrop 记到同一本账上。
+   */
+  private readonly drops = new DropLedger()
 
   constructor(deps: TransportDeps) {
     this.breadcrumb = deps.breadcrumb
@@ -111,6 +117,9 @@ export class TransportData implements ITransportData {
     this.trackDsn = ''
     this.sender = new BatchSender({
       buildEnvelope: (payloads) => this.buildEnvelopeFor(payloads),
+      // 通道内的丢弃（缓冲溢出 / 服务端拒收 / 序列化失败…）按事件类别上账（H-02）
+      classify: (data) => (isPerformanceData(data) ? 'perf' : 'error'),
+      onDrop: (kind, reason, count) => this.drops.record(kind, reason, count),
       // 兼容 configReportUrl 钩子：批量通道在信封级调用（返回 falsy 取消发送，与旧语义一致）
       beforeSend: (envelope, dsn) => {
         if (typeof this.configReportUrl !== 'function') return dsn
@@ -142,6 +151,10 @@ export class TransportData implements ITransportData {
         events.push(toErrorEvent(data, this.breadcrumb.getStack()))
       }
     }
+    // 有载荷没转换成事件（性能指标提不出数值主值，不造假数）：记一笔，别静默没了（H-02）
+    if (events.length < payloads.length) {
+      this.drops.record('perf', 'serialize', payloads.length - events.length)
+    }
     if (events.length === 0) return null
     return { dsn: payloads[0].dsn, envelope: buildEnvelope(this.envelopeBase(), events) }
   }
@@ -150,6 +163,7 @@ export class TransportData implements ITransportData {
    * 两类信封共用的基座（H-07）：项目与发布标识、SDK 标识、会话与设备身份、页面、视图、用户与全局标签。
    * 错误/性能信封与行为/api 信封都从这里取——trackerId 钩子、page 清洗、版本号只有一处口径。
    * 调用时刻求值：trackerId 钩子、用户身份、页面都可能在这批事件入队之后变化，以发送时刻为准。
+   * 生效的采样率（H-03）与丢弃账本（H-02）也在这里落信封：账本一结清，计数就随这个信封走。
    */
   envelopeBase(): EnvelopeContext {
     return {
@@ -165,7 +179,28 @@ export class TransportData implements ITransportData {
       deviceInfo: this.deviceInfo,
       user: this.getUser(),
       tags: this.getTags(),
+      sampleRates: this.sampleRates(),
+      dropped: this.drops.take(),
     }
+  }
+
+  /**
+   * 生效的三个采样率（H-03）：键名与 init 选项同名，取 bindOptions 收敛后的值。
+   * 非有限数不写——NaN 序列化成 null，接收端会整包拒收（bindOptions 已经拦了 NaN，这里是出口兜底）。
+   */
+  private sampleRates(): SampleRates {
+    const finite = (rate: number): number | undefined =>
+      Number.isFinite(rate) ? Math.min(1, Math.max(0, rate)) : undefined
+    return {
+      sampleRate: finite(this.options.sampleRate),
+      apiSampleRate: finite(this.options.apiSampleRate),
+      trackSampleRate: finite(this.options.trackSampleRate),
+    }
+  }
+
+  /** 记一笔丢弃（H-02）：采集层在进发送管道之前拦下的事件（如 filterXhrUrlRegExp 命中）从这里记账 */
+  recordDrop(kind: string, reason: DropReason, count = 1): void {
+    this.drops.record(kind, reason, count)
   }
 
   /**
@@ -291,6 +326,7 @@ export class TransportData implements ITransportData {
       const errorId = createErrorId(data, this.apikey, this.options.maxDuplicateCount)
       if (errorId === null) {
         // 重复错误超过阈值，不上报
+        this.drops.record('error', 'dedup')
         return false
       }
       data.errorId = errorId
@@ -302,15 +338,25 @@ export class TransportData implements ITransportData {
     if (typeof this.beforeDataReport === 'function') {
       try {
         const result = await Promise.resolve(this.beforeDataReport(transportData))
-        if (!result) return false
+        if (!result) {
+          this.recordHookDrop(data)
+          return false
+        }
         transportData = result as TransportDataType
       } catch (error) {
         logger.error('beforeDataReport hook error:', error)
+        this.recordHookDrop(data)
         return false
       }
     }
 
     return transportData
+  }
+
+  /** beforeDataReport 钩子否决或抛错：这条事件发不出去了，按它的类别记 filter（H-02） */
+  private recordHookDrop(data: FinalReportType): void {
+    const kind = isPerformanceData(data) ? 'perf' : isReportDataType(data) ? 'error' : 'other'
+    this.drops.record(kind, 'filter')
   }
 
   /**
@@ -479,9 +525,15 @@ export class TransportData implements ITransportData {
     // 性能数据走 trackDsn（埋点通道），不走 error 去重
     if (isPerformanceData(data)) {
       // consent 门控（S1）：未授予前性能域不发送（错误域不受限）
-      if (!this.isConsentGranted()) return
+      if (!this.isConsentGranted()) {
+        this.drops.record('perf', 'consent')
+        return
+      }
       // 性能采样：在采集出口过滤（省流量也省内存）
-      if (!this.shouldSamplePerf()) return
+      if (!this.shouldSamplePerf()) {
+        this.drops.record('perf', 'sample')
+        return
+      }
       dsn = this.trackDsn
       if (isEmpty(dsn)) {
         logger.error('trackDsn为空，没有传入埋点上报的dsn地址，请在init中传入')
@@ -489,7 +541,10 @@ export class TransportData implements ITransportData {
       }
     } else if (isReportDataType(data)) {
       // 标准错误过滤（S1）：ignoreErrors/allowUrls/denyUrls 未命中的自动采集错误丢弃
-      if (!this.passesErrorFilters(data)) return
+      if (!this.passesErrorFilters(data)) {
+        this.drops.record('error', 'filter')
+        return
+      }
       dsn = this.errorDsn
       if (isEmpty(dsn)) {
         logger.error('dsn为空，没有传入监控错误上报的dsn地址，请在init中传入')

@@ -35,4 +35,7 @@ export const LIMITS = {
   maxBehaviorPerSession: 500,
   /** 成功 api 事件默认采样（体量大头；0=关闭） */
   apiSampleRate: 0.1,
+  /* ---- 信封上下文（H-02 丢弃账本）---- */
+  /** context.dropped 条目数上限（事件类别 × 丢弃原因；SDK 侧账本到上限后并入 other 桶） */
+  maxDropEntries: 64,
 } as const

@@ -44,9 +44,16 @@ init({ dsn: 'https://up.example.com/report', apikey: 'your-apikey' })
 
 - `@simple-monitor/web/loader` 是单独入口，不拉 SDK 主体，可以比 `@simple-monitor/web` 早加载。
 - 回放走与实时采集相同的处理：静默开关、`ignoreErrors` 等过滤、去重都照样生效；时间戳是错误真正发生的时刻。
-- 队列上限 100 条，超出的只计数，回放后以一条面包屑随错误上报。
+- 队列上限 100 条，超出的只计数，回放后以一条面包屑随错误上报，并计入丢弃账本。
 - init 之后的错误只走正式通道——loader 到此为止，`destroy()` 后也不恢复。`init` 校验失败时不取走队列，修正配置后重新 init 照常补报。没有 `window`（SSR / Node）时 `precollect()` 什么都不做。
 - 必须写成显式调用：本包声明了 `sideEffects: false`，`import '@simple-monitor/web/loader'` 这种纯副作用导入会被打包器摇掉。
+
+## 丢了多少、采了多少
+
+SDK 不让数据无声无息地少下去。两样东西随每个信封上报，字段定义见 [SPEC §3.1](../../docs/SPEC.md)：
+
+- **丢弃账本**（`context.dropped`）：事件产生了但没有发出去——去重超限、被过滤、采样未命中、consent 未授予、行为预算耗尽、缓冲溢出、离线缓存淘汰或过期、服务端拒收、序列化失败——按「事件类别 × 原因」计数，挂在下一个发出去的信封上。`disabled`、`silentXxx` 这类「本来就不采」的不算。
+- **采样率**（`context.sampleRates`）：生效的 `sampleRate` / `apiSampleRate` / `trackSampleRate`，接收端据此把收到的量换算回发生的量。传 `NaN` / `Infinity` 是非法值：忽略这一项并报错，不会被当成 0。
 
 ## 框架适配（子路径）
 
@@ -95,7 +102,7 @@ init({ dsn: 'https://up.example.com/report', apikey: 'your-apikey', release: 'v2
 代码埋点 / 代码测速（转出 core 实现，落在默认 client 上）。`time(name)` 返回 `end` 函数，调用时上报一条带 `props.durationMs` 的 track 事件。
 
 ### `log(data)` / `captureException(err, hint?)` / `captureMessage(message, hint?)`
-手动上报（转出 core 实现）。手动捕获不受 `ignoreErrors` / `allowUrls` / `denyUrls` 过滤。
+手动上报（转出 core 实现）。手动捕获不受 `ignoreErrors` / `allowUrls` / `denyUrls` 过滤。手动上报的错误带 `mechanism: 'manual'`、`handled: true`；接住了但没真正处理时传 `hint.handled: false`。
 
 ### `setUser(user | null)` / `setTag(key, value)` / `setConsent(granted)` / `trackPageView(options?)`
 用户身份、自由标签、consent 授予状态；`trackPageView` 是手动形态的 PV 上报。

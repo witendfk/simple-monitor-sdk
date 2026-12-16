@@ -89,4 +89,18 @@ describe('MonitorVue', () => {
   it('无 config 时 install 安全跳过', () => {
     expect(() => MonitorVue.install({} as never)).not.toThrow()
   })
+
+  it('错误带 mechanism: vue、handled: false——到达 app 级错误处理器的是业务没接住的错误（H-06）', () => {
+    const app = { config: {} as Record<string, unknown> }
+    MonitorVue.install(app)
+    ;(app.config!.errorHandler as (err: unknown, instance: unknown, info: string) => unknown)(
+      new Error('render boom'),
+      null,
+      'render'
+    )
+
+    const sent = (transportData.send as ReturnType<typeof vi.fn>).mock.calls[0][0]
+    expect(sent.mechanism).toBe('vue')
+    expect(sent.handled).toBe(false)
+  })
 })

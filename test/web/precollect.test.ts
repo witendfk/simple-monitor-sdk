@@ -145,9 +145,10 @@ describe('L-05：预收集队列', () => {
     expect(reported).toEqual(['kept before init'])
   })
 
-  it('队列有上限：超出的只计数，回放后留一条面包屑说明丢了多少', () => {
+  it('队列有上限：超出的只计数，回放后留一条面包屑说明丢了多少，并记入丢弃账本', () => {
     precollect()
     const { client, sent } = arm()
+    const recordDrop = vi.spyOn(client.transport, 'recordDrop')
     for (let i = 0; i < 105; i++) jsError(`storm ${i}`)
     expect(web.init(options)).toBe(true)
     expect(sent()).toHaveLength(100)
@@ -157,6 +158,8 @@ describe('L-05：预收集队列', () => {
       .getStack()
       .find((crumb) => crumb.type === BreadCrumbTypes.CUSTOMER)
     expect(notice?.data).toMatchObject({ dropped: 5 })
+    // 账本（H-02）：面包屑只有出错误信封时才带得出去，账本随下一个组装的信封走
+    expect(recordDrop).toHaveBeenCalledWith('error', 'queue_overflow', 5)
   })
 
   it('init 校验失败不取走队列：修正配置后重新 init，照常回放一次', () => {
