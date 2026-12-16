@@ -1,6 +1,9 @@
 import { describe, it, expect, vi, afterEach } from 'vitest'
-import { transportData } from '@simple-monitor/core'
+import { getDefaultMonitorClient } from '@simple-monitor/core'
 import { logger } from '@simple-monitor/utils'
+
+// 默认 client 的成员要在导入之后取：导入 @simple-monitor/core 不再创建实例（L-06）
+const { transport: transportData } = getDefaultMonitorClient()
 
 /**
  * M0 红线回归（总纲 §3.1）：trackDsn 未配置时回落 dsn。

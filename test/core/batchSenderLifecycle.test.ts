@@ -245,3 +245,85 @@ describe('L-03：destroy 做诚实', () => {
     expect(cache.items).toHaveLength(1) // 第二条留在缓存里，下次页面加载再重放
   })
 })
+
+describe('L-04：flushAll 的结果（缓冲是否全部被服务端确认）', () => {
+  beforeEach(() => {
+    vi.useFakeTimers()
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+    vi.restoreAllMocks()
+    delete (globalThis as any).fetch
+  })
+
+  it('服务端 2xx：发出缓冲并返回 true，缓冲清空', async () => {
+    const fetchMock = vi.fn(() => Promise.resolve(new Response(null, { status: 200 })))
+    ;(globalThis as any).fetch = fetchMock
+    const sender = new BatchSender({ buildEnvelope: buildFor })
+    sender.add('http://a/report', { a: 1 })
+    sender.add('http://a/report', { a: 2 })
+
+    await expect(sender.flushAll()).resolves.toBe(true)
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(sender.bufferedCount).toBe(0)
+  })
+
+  it('没有缓冲时返回 true', async () => {
+    const sender = new BatchSender({ buildEnvelope: buildFor })
+    await expect(sender.flushAll()).resolves.toBe(true)
+  })
+
+  it('重试耗尽：返回 false——事件进了离线缓存，没被确认', async () => {
+    const fetchMock = vi.fn(() => Promise.reject(new TypeError('offline')))
+    ;(globalThis as any).fetch = fetchMock
+    const cache = new FakeCache()
+    const sender = new BatchSender({ buildEnvelope: buildFor, cache })
+    sender.add('http://a/report', { a: 1 })
+
+    const flushing = sender.flushAll()
+    await vi.advanceTimersByTimeAsync(10_000) // 退避 500ms → 1s → 2s
+    await expect(flushing).resolves.toBe(false)
+    expect(fetchMock).toHaveBeenCalledTimes(3)
+    expect(cache.items).toHaveLength(1)
+  })
+
+  it('服务端 4xx 拒绝：返回 false，不重试', async () => {
+    const fetchMock = vi.fn(() => Promise.resolve(new Response(null, { status: 400 })))
+    ;(globalThis as any).fetch = fetchMock
+    const sender = new BatchSender({ buildEnvelope: buildFor })
+    sender.add('http://a/report', { a: 1 })
+
+    await expect(sender.flushAll()).resolves.toBe(false)
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('flush 时同组已有请求在途：等它结束，再把期间新入队的一并发出', async () => {
+    // 前两次请求挂起（由用例决定何时结束）；之后一律立即 500——第二条的失败重试走这里
+    const resolvers: Array<(res: Response) => void> = []
+    const fetchMock = vi.fn((): Promise<Response> => {
+      if (resolvers.length >= 2) return Promise.resolve(new Response(null, { status: 500 }))
+      return new Promise<Response>((resolve) => {
+        resolvers.push(resolve)
+      })
+    })
+    ;(globalThis as any).fetch = fetchMock
+    const sender = new BatchSender({ buildEnvelope: buildFor })
+    sender.add('http://a/report', { a: 1 })
+    await vi.advanceTimersByTimeAsync(5000) // 定时 flush 发出第 1 条，请求挂起
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+
+    sender.add('http://a/report', { a: 2 })
+    const flushing = sender.flushAll()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(fetchMock).toHaveBeenCalledTimes(1) // 同组在途：不并发
+
+    resolvers[0](new Response(null, { status: 200 }))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(fetchMock).toHaveBeenCalledTimes(2) // 在途结束后紧接着发第 2 条
+    resolvers[1](new Response(null, { status: 500 }))
+    await vi.advanceTimersByTimeAsync(10_000)
+    // 修复前：flushAll 对在途组是 no-op，第 2 条要么滞留要么结果无从得知
+    await expect(flushing).resolves.toBe(false)
+    expect(sender.bufferedCount).toBe(0)
+  })
+})

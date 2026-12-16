@@ -157,21 +157,35 @@ describe('C-22：在途期间同组事件保留触发源', () => {
     expect(sender.bufferedCount).toBe(0)
   })
 
-  it('在途超过 flush 间隔、期间只来 3 条：在途结束后重挂定时器，事件不滞留', async () => {
+  it('在途超过 flush 间隔、期间只来 3 条：在途期间到期的那次定时 flush 不作废，在途结束后立即发出', async () => {
     const { sender, fetchMock, release } = makeHeldSender()
     for (let i = 0; i < 10; i++) sender.add('http://a/report', { i })
     await vi.advanceTimersByTimeAsync(0)
     for (let i = 10; i < 13; i++) sender.add('http://a/report', { i }) // 在途期间再来 3 条，走定时器
 
-    await vi.advanceTimersByTimeAsync(FLUSH_INTERVAL_MS) // 定时器到期，请求仍挂起：这次 flush 是 no-op
-    expect(fetchMock).toHaveBeenCalledTimes(1)
+    await vi.advanceTimersByTimeAsync(FLUSH_INTERVAL_MS) // 定时器到期，请求仍挂起
+    expect(fetchMock).toHaveBeenCalledTimes(1) // 同组在途：不并发
     expect(sender.bufferedCount).toBe(3)
 
     release()
     await vi.advanceTimersByTimeAsync(0)
+    // 修复前：定时器已被到期的那次 no-op 消耗掉，在途结束后没人再挂——事件滞留。
+    // 现在：到期的定时 flush 在等在途结束（L-04），一结束就发，不再等一个定时周期
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    expect(sender.bufferedCount).toBe(0)
+  })
+
+  it('在途期间只来 3 条、定时器还没到期：在途结束后仍按定时器节奏发，事件不滞留', async () => {
+    const { sender, fetchMock, release } = makeHeldSender()
+    for (let i = 0; i < 10; i++) sender.add('http://a/report', { i })
+    await vi.advanceTimersByTimeAsync(0)
+    for (let i = 10; i < 13; i++) sender.add('http://a/report', { i })
+
+    await vi.advanceTimersByTimeAsync(1000) // 定时器（5s）还没到期，请求仍挂起
+    release()
+    await vi.advanceTimersByTimeAsync(0)
     expect(fetchMock).toHaveBeenCalledTimes(1) // 不足 10 条：按定时器节奏发，不抢跑
 
-    // 修复前：定时器已被上面那次 no-op 消耗掉，在途结束后没人再挂——事件滞留
     await vi.advanceTimersByTimeAsync(FLUSH_INTERVAL_MS)
     expect(fetchMock).toHaveBeenCalledTimes(2)
     expect(sender.bufferedCount).toBe(0)

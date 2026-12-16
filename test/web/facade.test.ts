@@ -5,17 +5,58 @@
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { resetDefaultMonitorClient, getDefaultMonitorClient } from '@simple-monitor/core'
-import { init as initWeb } from '../../packages/web/src/index'
+import { __resetInstrumentationForTest } from '../../packages/browser/src/index'
+import { init as initWeb, track, time, flush, captureMessage } from '../../packages/web/src/index'
 
 describe('web 门面（facade）', () => {
   beforeEach(() => {
     resetDefaultMonitorClient()
+    // browser 采集层绑定的是上一条用例的默认 client：不解除的话下一条的 init 会被当成重复而跳过
+    __resetInstrumentationForTest()
     delete (globalThis as any).__Monitor__init__
     vi.restoreAllMocks()
   })
   afterEach(() => {
     vi.unstubAllGlobals()
+    vi.useRealTimers()
     Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true })
+  })
+
+  it('L-04：门面转出 flush / track / time，默认 client 的缓冲经 flush() 全部发出', async () => {
+    vi.useFakeTimers()
+    const fetchMock = vi.fn(() => Promise.resolve(new Response(null, { status: 200 })))
+    vi.stubGlobal('fetch', fetchMock)
+    expect(
+      initWeb({
+        dsn: 'http://localhost/report',
+        apikey: 'k',
+        performance: false,
+        trackSampleRate: 1,
+      })
+    ).toBe(true)
+    const client = getDefaultMonitorClient()
+
+    // 手动 API 都落在默认 client 上；captureMessage 不等 send 的 promise
+    captureMessage('via default client', { tag: 'facade' })
+    track('signup', { plan: 'pro' })
+    time('checkout')()
+    expect(client.behavior.pendingCount).toBeGreaterThan(0)
+
+    await expect(flush()).resolves.toBe(true)
+    // 修复前：门面没有 flush / track / time 三个出口（undefined is not a function）
+    expect(fetchMock).toHaveBeenCalledTimes(2) // 1 个错误信封 + 1 个行为信封（多条 track 合并）
+    const bodies = fetchMock.mock.calls.map(([, init]) =>
+      JSON.parse((init as RequestInit).body as string)
+    )
+    const behaviorEvents = bodies
+      .filter((body) => body.events?.[0]?.kind === 'behavior')
+      .flatMap((body) =>
+        body.events.map((event: { behavior: { name: string } }) => event.behavior.name)
+      )
+    expect(behaviorEvents).toEqual(expect.arrayContaining(['signup', 'checkout']))
+    expect(JSON.stringify(bodies)).toContain('via default client')
+    expect(client.transport.bufferedCount).toBe(0)
+    expect(client.behavior.pendingCount).toBe(0)
   })
 
   it('init 失败（缺 apikey）返回 false，不置全局标记、不启动性能采集', () => {

@@ -1,5 +1,8 @@
 import { describe, it, expect, vi, afterEach } from 'vitest'
-import { transportData } from '@simple-monitor/core'
+import { getDefaultMonitorClient } from '@simple-monitor/core'
+
+// 默认 client 的成员要在导入之后取：导入 @simple-monitor/core 不再创建实例（L-06）
+const { transport: transportData } = getDefaultMonitorClient()
 
 describe('beaconPost (sendBeacon 通道)', () => {
   afterEach(() => {

@@ -21,8 +21,9 @@
 
 ### 2.1 初始化与生命周期
 
-- `init(options)` = 创建默认全局 `MonitorClient` 的语法糖；模块级状态全部进实例（ADR-1）。
+- `init(options)` = 创建默认全局 `MonitorClient` 的语法糖；模块级状态全部进实例（ADR-1）。默认实例在第一次用到时才创建——导入任何包都不创建实例、不挂监听（十包均声明 `sideEffects: false`）。✅
 - **一页一 client**：页面级 instrumentation 单例，首个成功 init 的 client 独占采集器；换 client 告警忽略。`destroy()` 后同页重建不支持（原生补丁保留旧实例闭包，重置请刷新页面）；iframe/微前端多实例不受限。✅
+- `flush(timeout = 5000): Promise<boolean>`：立即发出错误/性能与行为/API 两个通道的全部缓冲，不等 5 秒定时 / 10 条阈值。`true` = 调用时刻缓冲里的事件都已处理完且没有发送失败（拿到 2xx，或被发送前钩子主动取消；缓冲为空也是 `true`）；`false` = 网络错误 / 5xx 重试耗尽（事件已进离线缓存待重放）、4xx 拒绝、信封组装失败，或超过 `timeout` 还没发完。超时只是不再等，不打断在途请求与后台重试；离线缓存里的旧信封不在这里重放；传 `0` 一直等到发完。上报后立刻调用不漏发（先等在途的 `send` 管道入队——`beforeDataReport` 允许异步）。同组请求在途时 `flush` 不并发也不放弃：等在途结束再发剩余的，在途那次的失败同样计入结果。✅
 - 全链路 `send/flush/buildEnvelope/序列化` 就地 try-catch，监控自身不允许向宿主抛异常、不允许产生 unhandled rejection。✅
 - SSR 安全：无 `window` 环境 init 只绑配置不装载采集器。✅
 
@@ -47,6 +48,7 @@
 | ----------------------------------------- | --------------------------------------------------------- | ---- |
 | `log()`                                   | 分级日志上报                                              | ✅   |
 | `track(name, props)` / `time(name)`       | 自定义事件 / 测速；duration 非有限数/负数/超 24h 静默丢弃；props 入缓冲前做 JSON 归一（调用时刻的快照），带抛错 getter 的属性跳过 | ✅   |
+| `flush(timeout)`                          | 立即发出两个通道的全部缓冲，返回缓冲里的事件是否都被服务端确认（语义见 §2.1）；路由跳转前、单测断言前用 | ✅   |
 | `captureException` / `captureMessage`     | 手动异常上报                                              | 🚧   |
 | `setUser` / `setTag`                      | 全局属性附加                                              | 🚧   |
 | `ignoreErrors` / `allowUrls` / `denyUrls` | 标准错误过滤                                              | 🚧   |

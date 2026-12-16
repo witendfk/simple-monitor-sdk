@@ -22,6 +22,7 @@
       "require": "./dist/vue.js"
     }
   },
+  "sideEffects": false,
   "files": [
     "dist"
   ],

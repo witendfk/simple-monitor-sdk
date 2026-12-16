@@ -170,3 +170,21 @@ export function setTag(key: string, value: string | number | boolean): void {
 export function setConsent(granted: boolean): void {
   getDefaultMonitorClient().setConsent(granted)
 }
+
+/** 代码埋点（默认 client 便捷入口）：上报一条 track 事件 */
+export function track(name: string, props?: Record<string, unknown>): void {
+  getDefaultMonitorClient().track(name, props)
+}
+
+/** 代码测速（默认 client 便捷入口）：返回 end 函数，调用时上报 track 事件（props.durationMs） */
+export function time(name: string): () => void {
+  return getDefaultMonitorClient().time(name)
+}
+
+/**
+ * 立即发出缓冲（默认 client 便捷入口），返回是否都被服务端确认。语义见 MonitorClient.flush。
+ * 这些默认 client 入口都在调用时才取实例：导入本包不创建任何东西。
+ */
+export function flush(timeoutMs?: number): Promise<boolean> {
+  return getDefaultMonitorClient().flush(timeoutMs)
+}

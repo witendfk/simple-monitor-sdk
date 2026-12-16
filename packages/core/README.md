@@ -13,45 +13,67 @@ npm i @simple-monitor/core
 ## 用法
 
 ```ts
-import { initCore, log, transportData, breadcrumb } from '@simple-monitor/core'
+import { initCore, log, track, time, flush, getDefaultMonitorClient } from '@simple-monitor/core'
 import { Severity } from '@simple-monitor/types'
 
-// 1. 初始化核心运行时（校验 dsn / apikey 必填，绑定全部运行时配置）
+// 1. 初始化核心运行时（校验 dsn / apikey 必填，绑定全部运行时配置）；校验失败返回 false
 initCore({
   dsn: 'https://up.example.com/report',
   apikey: 'your-apikey',
   maxBreadcrumbs: 20,
 })
 
-// 2. 手动上报一条业务日志
+// 2. 手动上报
 try {
   doSomething()
 } catch (err) {
   log({ message: '处理失败', tag: 'biz', level: Severity.Error, ex: err })
 }
+track('signup', { plan: 'pro' })
+const endCheckout = time('checkout')
+
+// 3. 离开页面前把缓冲立即发出（路由跳转前、单测断言前）
+await flush() // true = 缓冲里的事件都已被服务端确认
+
+// 4. 要默认 client 的成员（面包屑 / 上报引擎 / 配置）从实例上取
+//    ——导入本包不创建实例、不挂任何监听，实例在第一次用到时才创建
+getDefaultMonitorClient().breadcrumb.getStack()
 ```
 
 ## API
 
-### `initCore(options: InitOptions = {}): void`
+### `initCore(options: InitOptions = {}): boolean`
 
-初始化核心运行时。校验 `dsn` / `apikey` 必填后，依次：设静默标志 → 绑定面包屑 → 绑定 logger → 绑定 transportData → 绑定 options。平台包的 `init()` 应调用本函数，避免直接触碰 core 内部。
+初始化默认 client。校验 `dsn` / `apikey` 必填后，依次：设静默标志 → 绑定面包屑 → 绑定 logger → 绑定上报引擎 → 绑定配置 → 挂离场监听。返回 `false` 表示校验失败、未启动。平台包自己持有 `MonitorClient` 实例时直接调 `client.init(options)`；`initCore` 是默认 client 的便捷入口。
 
-### 数据上报（`transportData`）
+### 默认 client（`getDefaultMonitorClient()`）
 
-- `transportData` — `TransportData` 单例，对外暴露：
-  - `send(data)` — 核心上报入口。组装协议 v1 信封 → errorId 去重 → 默认进 BatchSender（批量 / gzip / 退避 / IndexedDB 兜底）；离场期自动切 sendBeacon。
+- `getDefaultMonitorClient()` — 取默认 client，首次调用才创建。导入本包不创建实例、不挂任何监听（`package.json` 声明 `"sideEffects": false`，打包器可以整体摇掉没用到的部分）。
+- `resetDefaultMonitorClient()` — 丢弃默认 client（测试隔离用）。
+- `MonitorClient` — 组合根，一个实例 = 一套完整的监控运行时：
+  - `init(options)` / `destroy()`
+  - `send(data)`；`track(name, props?)` / `time(name)`；`captureException(err, hint?)` / `captureMessage(message, hint?)`；`setUser(user | null)` / `setTag(key, value)` / `setConsent(granted)`
+  - `flush(timeout = 5000): Promise<boolean>` — 立即发出错误/性能与行为/API 两个通道的全部缓冲，不等 5 秒定时 / 10 条阈值。`true`：调用时刻缓冲里的事件都已处理完且没有发送失败（拿到 2xx，或被发送前钩子主动取消；缓冲为空也是 `true`）。`false`：网络错误 / 5xx 重试耗尽（事件已进离线缓存，下次页面加载或网络恢复时重放）、4xx 拒绝、信封组装失败，或超过 `timeout` 还没发完。超时只是不再等，在途请求与后台重试照常进行；传 `0` 一直等到发完。离线缓存里的旧信封不在这里重放。
+  - 成员：`registry`（事件总线）/ `breadcrumb` / `options` / `transport` / `behavior` / `flags` / `session`。
+
+### 数据上报（`client.transport`）
+
+- `transport` — `TransportData` 实例，默认 client 的那份是 `getDefaultMonitorClient().transport`：
+  - `send(data)` — 核心上报入口。errorId 去重 → 钩子 → 进 BatchSender（批量 / gzip / 退避 / IndexedDB 兜底）；离场期自动切 sendBeacon。
+  - `flush(): Promise<boolean>` — 立即发出全部缓冲并返回是否都被服务端确认（语义同 `client.flush`）。`beforeDataReport` 允许异步，入队可能晚于 `send()` 返回——`flush` 先等在途的 `send` 走完入队，「上报后立刻 flush」不漏发。
   - `bindOptions(options)` — 绑定 dsn / apikey / trackDsn / release / env 及各 hook。
   - `isSdkTransportUrl(targetUrl)` — 判断某 URL 是否为 SDK 自身上报地址（避免监听到自己的请求）。
   - `getAuthInfo()` / `getTrackerId()` — 读取认证信息。
   - `getTransportData(data)` — 组装完整的 `TransportDataType` 信封。
   - `getDeviceInfo()` — 设备信息。
   - 字段：`queue` / `errorDsn` / `trackDsn` / `apikey` 及各 hook（`beforeDataReport` / `configReportXhr` / `configReportUrl` / `configReportWxRequest` / `backTrackerId`）。
-- `TransportData` — 类本身（一般用 `transportData` 单例即可）。
+- `TransportData` — 类本身（多实例场景自己 `new`，一般用 `client.transport` 即可）。
+- `BatchSender` — 批量上报引擎：`FLUSH_INTERVAL_MS`（5000）/ `MAX_BATCH_EVENTS`（10）；`flushAll(): Promise<boolean>` 同组请求在途时等它结束再发剩余的，不并发也不放弃。
+- `EnvelopeCache` / `SessionManager` / `buildEnvelope` / `toErrorEvent` / `toPerfEvent` / `toPerfMetric` — 信封组装与离线缓存、会话的底层构件（自定义拼装时使用）。
 
-### 用户行为栈（`breadcrumb`）
+### 用户行为栈（`client.breadcrumb`）
 
-- `breadcrumb` — `Breadcrumb` 单例：
+- `breadcrumb` — `Breadcrumb` 实例，默认 client 的那份是 `getDefaultMonitorClient().breadcrumb`：
   - `push(data)` / `immediatePush(data)` — 入栈一条行为。
   - `getStack()` — 获取当前行为栈。
   - `clear()` — 清空。
@@ -63,6 +85,7 @@ try {
 ### 错误去重（`errorId`）
 
 - `createErrorId(data, apikey)` — 基于错误指纹生成 errorId（用于去重，受 `maxDuplicateCount` 控制）。
+- `clearDedup()` — 清空去重状态（内存计数 + sessionStorage；仅测试与重置场景使用）。
 - `getRealPath(url)` — 规范化 URL（去 hash / 去查询），用于指纹稳定。
 - `hashCode(str)` — 字符串哈希。
 - `getRealPageOrigin(url)` — 页面来源规范化，用于指纹稳定。
@@ -73,30 +96,33 @@ try {
 - `resourceTransform(target)` — 资源加载失败目标转 `ReportDataType`。
 - `handleConsole(data)` — 处理拦截到的 console 调用。
 
-### 配置管理（`options`）
+### 配置管理（`client.options`）
 
-- `options` — `Options` 单例，持有 traceId / 过滤正则 / 节流 / 各 hook 等运行时配置（`configReportWxRequest` 为 wx 环境上报通道遗留配置）。
+- `options` — `Options` 实例，默认 client 的那份是 `getDefaultMonitorClient().options`；持有 traceId / 过滤正则 / 节流 / 各 hook 等运行时配置（`configReportWxRequest` 为 wx 环境上报通道遗留配置）。
 - `Options` — 类本身，`bindOptions(options)` 逐项校验并绑定。
-- `setTraceId(httpUrl, callback)` — 满足条件时生成 traceId 并经回调注入请求头。
-- `initOptions(paramOptions?)` — 初始化入口（设静默标志 → 面包屑 → logger → transportData → options）。
+- `options.resolveTraceId(httpUrl, callback)` — 请求命中追踪正则时回调（headerName, traceId），用于注入追踪头；`createTraceParent()` 产出 W3C `traceparent` 格式的值。
 
 ### 事件总线（`subscribe`）
 
-- `subscribeEvent(handler)` — 订阅一个事件处理器（返回是否订阅成功，受静默开关控制）。
-- `triggerHandlers(type, data)` — 触发某类事件的所有处理器。
-- `ReplaceHandler` / `ReplaceCallback` — 处理器结构与回调类型。
+- `subscribeEvent(handler)` — 订阅默认 client 的事件总线（返回是否订阅成功）。
+- `triggerHandlers(type, data)` — 触发默认 client 总线上某类事件的所有处理器。
+- `HandlerRegistry` — 总线类（`subscribe` / `trigger` / `clear`）；`ReplaceHandler` / `ReplaceCallback` — 处理器结构与回调类型。
 
-### 全局支持（`global`）
+### 作用域
 
-- `_support` — 全局 `MonitorSupport` 对象（logger / breadcrumb / transportData / replaceFlag / deviceInfo / options）。
-- `getGlobalMonitorSupport()` — 获取 / 创建全局支持对象。
-- `getGlobal` — 透传 `@simple-monitor/utils` 的同名函数。
-- `silentConsoleScope(callback)` — 在静默 console 作用域内执行回调。
-- `setSilentFlag(paramOptions)` — 根据 `silentXxx` 配置写入各采集器标志位。
+- `silentConsoleScope(callback)` — 在静默 console 作用域内执行回调（SDK 自己打的日志不进面包屑）。实现位于 `@simple-monitor/utils`，此处转出。
 
 ### 手动上报（`external`）
 
+以下入口都在**调用时**才取默认 client（导入本包不创建实例）：
+
 - `log({ message, tag?, level?, ex?, type? })` — 手动上报日志。Error 对象会自动提取堆栈；同时写入用户行为栈。
+- `captureException(err, hint?)` / `captureMessage(message, hint?)` — 手动捕获异常 / 上报消息；`hint.level` 缺省 `warning`，`hint.tag` 进 `customTag`。手动捕获不受 `ignoreErrors` / `allowUrls` / `denyUrls` 过滤。
+- `track(name, props?)` — 代码埋点（`name` ≤128 字符，`props` 键数 ≤32、序列化 ≤2KB，超限丢弃）。
+- `time(name)` — 代码测速，返回 `end` 函数，调用时上报 `track` 事件（`props.durationMs`）。
+- `flush(timeout?)` — 立即发出缓冲，返回是否都被服务端确认（语义同 `client.flush`）。
+- `setUser(user | null)` / `setTag(key, value)` / `setConsent(granted)` — 用户身份 / 自由标签 / consent 授予状态。
+- 带 `ToClient` 后缀的同名函数（`logToClient` / `captureExceptionToClient` / `captureMessageToClient`）接收显式的 `client` 参数，多实例场景用。
 
 ### 日志（`logger`）
 
@@ -112,12 +138,14 @@ try {
 
 ## 依赖
 
-- `@simple-monitor/types` · `@simple-monitor/shared` · `@simple-monitor/utils`
+- `@simple-monitor/types` · `@simple-monitor/shared` · `@simple-monitor/utils` · `@simple-monitor/protocol`
 
 ## 可靠性与隐私边界（2026-09-30 复审，同日修复后更新）
 
 - 离场使用 `sendBeacon` 尽力发送，不能保证送达；IndexedDB 缓存重放已改为**确认服务端 2xx 才删除**对应信封，网络失败/非 2xx 保留待下轮（`src/idbCache.ts` drain/deleteById、`src/batchSender.ts` replay）——堆积由上限 50 条（丢最老）与 3 天过期兜底，不会无限增长。错误/性能通道与行为通道共用一份缓存，重放按页面单飞，`online` 不会让同一条缓存发两遍。
 - 离场时按 dsn 逐组投递（多个上报地址各发各的 beacon）；`destroy()` 之后不再有任何发送行为：在途重试停止、不落缓存、`online` 不再触发重放。
+- `flush()` 的结果是「缓冲里的事件是否都被服务端确认」，不是「请求发过了」：重试耗尽后事件进了离线缓存，对 `flush` 来说仍是 `false`。同组请求在途时 `flush` 不并发、也不放弃——等在途结束再把期间新入队的一并发出去，在途那次的失败同样计入结果。
+- 导入本包没有副作用：不创建默认实例、不挂任何监听（十包均声明 `"sideEffects": false`，由 `test/web/importSideEffects.test.ts` 从行为上验证）。
 - 错误事件的 `message`/`name`/堆栈帧 URL/HTTP 文本已在信封出口统一脱敏（先 mask 后按协议上限截断，`src/envelope.ts`）。
 
 开放风险与验收条件见 [docs/tasks/CURRENT.md](../../docs/tasks/CURRENT.md)。

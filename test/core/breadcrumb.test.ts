@@ -1,7 +1,10 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest'
-import { breadcrumb, Breadcrumb, MonitorClient } from '@simple-monitor/core'
+import { getDefaultMonitorClient, Breadcrumb, MonitorClient } from '@simple-monitor/core'
 import { BreadCrumbTypes } from '@simple-monitor/types'
 import type { BreadcrumbPushData } from '@simple-monitor/types'
+
+// 默认 client 的成员要在导入之后取：导入 @simple-monitor/core 不再创建实例（L-06）
+const { breadcrumb } = getDefaultMonitorClient()
 
 function crumb(data: unknown, time?: number): BreadcrumbPushData {
   return {

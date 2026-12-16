@@ -44,14 +44,17 @@ init({
 
 ## API
 
-### `init(options: InitOptions = {}): void`
-浏览器采集入口（`initCore` + `setupReplace`）。
+### `init(options: InitOptions = {}, client = getDefaultMonitorClient()): boolean`
+浏览器采集入口（`client.init` + `setupReplace`）。返回 `false` 表示校验失败、未装载任何采集器（可修正配置后重试）。
 
-### `setupReplace(): void`
+### `setupReplace(client)`
 装载全部原生采集器（一般由 `init` 调用，不需手动）。
 
-### `log(data)`
-手动上报（转出 core）。
+### `log(data)` / `captureException` / `captureMessage` / `track` / `time` / `flush` / `setUser` / `setTag` / `setConsent`
+手动上报（转出 core 实现，落在默认 client 上）；`flush(timeout?)` 把两个通道的缓冲立即发出并返回是否都被服务端确认。
+
+### `trackPageView(options?)`
+手动形态的 PV 上报（`options.attribution` 为 `true` 时带归因信息）。
 
 ## 依赖
 

@@ -11,9 +11,9 @@
 | 维度         | 状态                                                                                                     |
 | ------------ | -------------------------------------------------------------------------------------------------------- |
 | 里程碑       | M0-M7 基础能力已落地；§3.3 收口（6/7）；M7.5 P1/P2/P3 完成（P3 含浏览器验收盘）；P5a/b/c 完成（性能 tabs+排行/概览密度/SourceMap 页/面包屑人话化）；**S1 手动能力完成待提交**；进行中**演示剧场**（Phase A 载体重构 → B 核心补强 → C 生产形态 → D 叙事） |
-| 测试         | 420 passed / 10 skipped（2026-12-15，本机 Node 20）；CI 执行 typecheck×3 / lint / build / size / test + conformance + node14-smoke                         |
+| 测试         | 446 passed / 10 skipped（2026-12-16，本机 Node 20）；CI 执行 typecheck×3 / lint / build / size / test + conformance + node14-smoke                         |
 | 需求基线     | [PRD](../PRD.md) v1.0.0；Web 核心产品为当前交付线，AI 与小程序不阻塞首发                                 |
-| 开放 P0      | SDK 侧 0 条（fetch 丢请求头、脱敏绕过、性能重复上报、门面丢 score 已于 2026-12-15 修复）+ 服务端最小集 2 条，清单见 [SDK-BEST-PRACTICE](./SDK-BEST-PRACTICE.md)（2026-12-15 全仓评审；权限分离与隐私旁路已闭合的结论不变）                        |
+| 开放 P0      | SDK 侧 0 条（fetch 丢请求头、脱敏绕过、性能重复上报、门面丢 score 已于 2026-12-15 修复；fetch 采样的克隆体被回收时取消业务原响应 C-24 于 2026-12-15 发现并修复，影响面是 Node 自带 fetch + window 的环境）+ 服务端最小集 2 条，清单见 [SDK-BEST-PRACTICE](./SDK-BEST-PRACTICE.md)（2026-12-15 全仓评审；权限分离与隐私旁路已闭合的结论不变）                        |
 | npm 发布     | 搁置（注册被反滥用拦截，找他人账号；流程就绪见 PUBLISH.md）                                              |
 | 基础设施验证 | docker 环境已立（colima）：三容器 healthy，P1 接线 + P2 分表全链路绿；k6 已实测（2k/s p95 4.8ms 达标，5k/s 延迟优化进 4.3）                  |
 
@@ -105,7 +105,7 @@
 ### 4.3 遗留验证与工程项
 
 - [x] `pnpm size` 接入 CI 构建后步骤，超限阻断（M7 遗留，2026-12-15 关闭）：门禁重建——限值从脚本里写死的「2026-09-30 基线 ×1.2、只降不增」改为 `scripts/size-budget.json`（限值 = 记录时实测 + 余量，余量取 2% 与 64 B 的大者，只吸收度量误差）；补量 `web` 的 react/vue 子路径入口；`pnpm size --update` 一条命令重写限值表。规则改为「可以上调，但只能改这个文件，改动进 diff、提交说明里写原因」——旧规则的实际结果是预算没法随功能更新，门禁也没接进 CI。用例在 `test/scripts/sizeCheck.test.ts`
-- [x] `pnpm lint:ci` warning 基线与上限双降：167 → 166（2026-10-10 beacon 拆批批次净消 1 条，`--max-warnings` 同步下调 166）
+- [x] `pnpm lint:ci` warning 基线与上限双降：167 → 166（2026-10-10 beacon 拆批批次净消 1 条，`--max-warnings` 同步下调 166）→ 161（2026-12-16，批 2 第 2 组：`batchSender` 内部五处内联的载荷类型收敛成一个命名别名，净消 3 条；上限同步下调 161。ci.yml 里写死数字的注释改为指向 package.json）
 - [x] 发包兼容性口径（2026-10-13）：**Node ≥14（protocol/types/utils）**，engines 不声明（业界主流通用包通行做法，避免 engine-strict 误伤），口径写进 PUBLISH.md「兼容性口径」节；CI 新增 `node14-smoke` job（node:14 容器 require 三包产物 + maskDeep/信封校验断言）作为验证背书。依据审计：全部 10 包 tsup target ES2020，无版本敏感 API（core 的新 API 均有特性检测降级）。仓库文档不提商用厂商名
 - [ ] k6 压测：接入层吞吐已实测（2026-10-13，生产构建）——2k 信封/s（=4k events/s）p95 4.8ms 达标；3k/s 起单进程事件循环饱和（p95 145ms→5k/s 190ms，零丢失）。**达标路径**：限流 INCR + XADD pipeline 化、consumer 独立进程/副本部署、zod 校验预算 profile；验收口径 5k events/s p95<50ms 待上述优化后复测（脚本 `apps/server/k6/report.js`）
 - [ ] 真实 IndexedDB 断网→恢复 e2e（M2 遗留）

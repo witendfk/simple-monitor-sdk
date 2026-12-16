@@ -84,5 +84,8 @@ export {
   setUser,
   setTag,
   setConsent,
+  track,
+  time,
+  flush,
 } from '@simple-monitor/core'
 export { trackPageView } from './behaviors'

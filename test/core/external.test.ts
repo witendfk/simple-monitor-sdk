@@ -1,8 +1,9 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { ErrorTypes, Severity } from '@simple-monitor/types'
-import { log } from '@simple-monitor/core'
-import { transportData } from '@simple-monitor/core'
-import { breadcrumb } from '@simple-monitor/core'
+import { getDefaultMonitorClient, log } from '@simple-monitor/core'
+
+// 默认 client 的成员要在导入之后取：导入 @simple-monitor/core 不再创建实例（L-06）
+const { transport: transportData, breadcrumb } = getDefaultMonitorClient()
 
 describe('log (external)', () => {
   beforeEach(() => {

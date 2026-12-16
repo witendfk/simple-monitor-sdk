@@ -1,9 +1,10 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { ErrorTypes, EventTypes, BreadCrumbTypes } from '@simple-monitor/types'
-import { getDefaultMonitorClient, transportData, breadcrumb } from '@simple-monitor/core'
+import { getDefaultMonitorClient } from '@simple-monitor/core'
 import { MonitorVue } from '../../packages/vue/src/index'
 
 const client = getDefaultMonitorClient()
+const { transport: transportData, breadcrumb } = client
 
 describe('MonitorVue', () => {
   beforeEach(() => {

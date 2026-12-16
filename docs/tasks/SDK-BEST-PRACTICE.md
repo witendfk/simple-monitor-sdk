@@ -541,6 +541,7 @@ describe('P7 协议契约', () => {
   - 验收（P2）：首批 flush 挂起时再 add 12 条，挂起请求返回后只靠定时器就发出第二批。
   - 结果（2026-12-15）：验收绿，但**验收场景本身在修复前就是绿的**——在途期间的第一次 `add` 就会挂定时器，清单把触发源丢在哪一步写错了。真正丢触发源的是定时器在在途期间到期：那次 `flush` 是 no-op，定时器却被消耗掉，在途结束后没人再挂。用例改成「在途超过 5 秒」的形态后，修复前实测红（fetch 停在 1 次）。修法在 `flush` 的 `finally` 里：同组还有缓冲就补触发源——已满 10 条的立即发，不足的挂定时器。
   - 为什么满 10 条不等定时器：定量触发的条件仍然成立。等定时器意味着每个批次最多隔一个定时周期（5 秒）才发，突发流量下期间缓冲撞上 100 条上限、丢最老；立即发是每个请求往返发一批。
+  - 后记（L-04，同日）：在途期间到期的定时器、满 10 条的定量触发，现在都由 `flush` 等在途结束来接住，`finally` 里补触发源的那一段删掉。用例随之改写，见 L-04。
 - [x] **C-23 死配置清理**（对行）
   - 清单：`useImgUpload`（`transportData.ts:366` 把未脱敏的旧格式数据放进 URL，服务端只收 v1 信封）、`trackKey`（`:243`，不上 wire）、`silentHashchange`（`flags.ts:33`）、`silentWxOnUnhandledRejection` 与 `silentMiniRoute`（`types/src/options.ts:109,112`）、`packages/shared/src/constants.ts` 的 11 个零引用常量。
   - 验收：删除后全仓零引用，typecheck 绿。
@@ -580,19 +581,32 @@ describe('P7 协议契约', () => {
   - 验收（P2/P3）：fetch 一直 500，`destroy()` 后推进 60 秒，fetch 调用次数不再增加；destroy 后 dispatch `online`，fetch 不增加。
   - 结果（2026-12-15）：验收全绿（修复前实测销毁后重试跑到耗尽、共 3 次请求）。`BatchSender` 新增 `destroy()`：置停用标志、清缓冲、摘 `online` 监听；重试循环在每个尝试点、重放循环在每条缓存前都看停用标志，销毁后不再落缓存（落了缓存等于下次页面加载还会发出去）。入队、离场、恢复活跃同样停。`TransportData` 与 `BehaviorTracker` 的 `destroy` 改调它；`reset()` 保留为「只清缓冲、不停用」，给测试用。
   - 没动的部分：`bindLifecycle` 挂的 `pagehide` / `pageshow` / `visibilitychange` 监听仍在（一页一 client 的既定声明），销毁后它们触发的 `markLeaving` / `markActive` 都是 no-op。
-- [ ] **L-04 补 `flush()`，门面补齐导出**（对行）
+- [x] **L-04 补 `flush()`，门面补齐导出**（对行）
   - 位置：`packages/web/src/index.ts:21-35`
   - 问题：门面不导出 `destroy`、`flush`、`track`、`time`。`client` 上没有 `flush`。
   - 修复：`client.flush(timeout): Promise<boolean>` 包两个 sender 的 `flushAll()`；门面转出。
   - 验收（仿 `test/web/facade.test.ts`）：`import * as web from '@simple-monitor/web'`，四个名字都是函数；`flush()` 把缓冲中的事件发出并返回 `true`。
+  - 结果（2026-12-15）：验收全绿（修复前实测 `client.flush is not a function`、`flushAll` 返回 `undefined`）。门面转出 `flush` / `track` / `time`；`destroy` 在 L-07。
+  - 返回值的口径：`true` = 调用时刻缓冲里的事件都处理完，且没有发送失败——拿到 2xx，或被发送前钩子主动取消；缓冲为空也是 `true`。`false` = 网络错误 / 5xx 重试耗尽（事件已进离线缓存待重放）、4xx 拒绝、信封组装失败、超时。两处取舍：重试耗尽算 `false` 而不是「已尽力」的 `true`——「进了离线缓存」和「已送达」对接入方是两件事，只有 `false` 区分得出来；发送前钩子主动取消不算失败——取消是配置意图，算失败的话每次 `flush` 都是 `false`，接入方分不清是自己的钩子还是真失败。与 `onSendResult` 的口径一致（取消不触发回调）。
+  - 清单没写到、修的时候一并修掉的两处：
+    - 上报后立刻 `flush` 会漏发。`beforeDataReport` 允许异步，`send()` 的入队可能晚于它返回；`flush` 原来同步读缓冲，一条都发不出。现在 `TransportData` 记录在途的 `send` 管道，`flush` 先等它们入队。去掉这段等待时用例红：fetch 1 次而不是 2 次。
+    - 同组请求在途时 `flush` 是 no-op。调用方问的是「都送到了吗」，得到的回答是「不知道」。现在等在途结束再把剩余的发出去，不并发也不放弃；在途那次的失败计入结果。
+  - 默认超时 5000 ms：盖住完整退避阶梯（0.5 + 1 + 2 秒），请求快速失败时约 4 秒出结果。超时只是不再等，不打断在途请求与后台重试；传 `0` 一直等到发完。离线缓存里的旧信封不在这里重放。
+  - 用例：`test/core/clientFlush.test.ts`（4 条）、`test/core/batchSenderLifecycle.test.ts` 的 L-04 段（5 条）、`test/web/facade.test.ts` 1 条；C-22 的两条用例按新机制改写。`test/core/manualCapabilities.test.ts` 有两条用例把 `transport.flush()` 当「等入队」的节拍器用——那正是老行为空跑的证据——改成一个宏任务。
+  - 体积：core 22656 → 24178 B，见 S-05 第四次显式上调。
 - [ ] **L-05 预收集队列**（对行）
   - 问题：异步脚本下 init 之前的错误直接丢，没有 loader 占位。
   - 修复：新增子路径 `@simple-monitor/web/loader`，init 前只挂 `error` 和 `unhandledrejection` 并排队，init 后回放。
   - 验收：loader 排 3 条错误后 init，全部上报且各 1 次。
-- [ ] **L-06 导入即有副作用**（对行）
+- [x] **L-06 导入即有副作用**（对行）
   - 位置：`packages/core/src/index.ts:62`（导入即创建默认实例，两个 sender 和 `online` 监听在 init 前就挂上）；十个包的 `package.json` 都没有 `sideEffects`。
   - 修复：默认实例延迟到首次调用创建；十包声明 `"sideEffects": false`。
   - 验收（独立文件）：`vi.spyOn(window, 'addEventListener')` 后 `await import('@simple-monitor/web')`，没有 `online`、`pagehide`、`visibilitychange` 被注册。
+  - 结果（2026-12-15）：验收全绿。修复前实测导入期挂了 5 个监听（两个 sender 各一个 `online`，行为通道三个离场监听）；对照组里 `init()` 之后这些监听才出现。
+  - `core/index.ts` 不再在导入时创建默认实例；`breadcrumb` / `transportData` / `options` 三个导出常量只被测试使用，删掉；`subscribeEvent` / `triggerHandlers` / `initCore` 改为调用时取实例。8 个测试文件改为从 `getDefaultMonitorClient()` 取成员。
+  - 十个包声明 `"sideEffects": false`：`test/scripts/packageSideEffects.test.ts` 锁住字段在位，并在 `packages/` 下出现新包时变红。声明属实的前提做过源码审计：十个包的模块顶层没有任何带副作用的语句。
+  - core README 把那三个常量写成「单例导出」，随之失真，整节重写；同文件里早已对不上源码的几行（`initOptions` / `setSilentFlag` / `_support` / `setTraceId`）对齐到现有导出。web README 里「框架适配从主入口导入」的写法也是错的（主入口零框架依赖，走子路径），一并改。
+  - 牵出 C-24（见批 1）：导入期不再建实例，测试里的 GC 时机随之改变。
 - [ ] **L-07 destroy 后可重新 init**（对行；可选，先决定做不做）
   - 现状：`packages/browser/src/index.ts` 头注释明确声明不支持（原生补丁闭包持有旧实例）。这是已声明的边界，不是遗漏。
   - 做：接上 `packages/utils/src/interceptor.ts:62-121` 里没接线的还原逻辑，`destroy` 时调用。
@@ -690,12 +704,15 @@ describe('P7 协议契约', () => {
     - CI 在 build 之后执行 `pnpm size`；失败消息给出瘦身与显式上调两条路。
   - 量纲没动（发布产物入口的 gzip 字节），所有历史数字仍可比。
   - 脚本有用例（`test/scripts/sizeCheck.test.ts`，15 条）：它进了 CI，自己的 bug 会拦住所有提交。写用例时抓到一个缺陷——`packages` 目录不存在时脚本直接抛 ENOENT。
-  - 现行限值见 `scripts/size-budget.json`（合计 57138 B，12 入口）。未做的后续：core 是最大的包（22656 B），值得单独看一轮有没有可瘦的依赖或死代码——这是优化工作，不属于门禁本身。
+  - 现行限值见 `scripts/size-budget.json`（重定时合计 57138 B，12 入口；之后的上调见下面各条，现值以 `pnpm size` 输出为准）。未做的后续：core 是最大的包，值得单独看一轮有没有可瘦的依赖或死代码——这是优化工作，不属于门禁本身。
   - 第一次显式上调（批 1 第 4 组）：browser 实测 6878 → 7101 B（+223 B；取消留痕、fetch 请求头来源、抛出值规范化都是必要代码，可合并的重复已合并），限值 7024 → 7248，按脚本自己的余量规则算。
   - 更正（批 1 第 5 组）：第 4 组曾在这里写「protocol（16 B）与 web（48 B）的限值比现行实测偏松，合计 64 B」，那是心算余量规则得出的错结论。用脚本的 `computeLimit` 复算，两条的现限值正是规则对当前实测给出的值，并没有偏松。限值该不该动，一律以 `computeLimit` 的输出为准。
   - 随 C-23 收紧（批 1 第 5 组，只降不升）：`shared` 624 → 224（实测 145 B）、`types` 2192 → 2080（实测 2011 B）、`core` 22528 → 22496（实测 22043 B）。`web-performance` 实测涨 41 B（reportCallback 抛错隔离），仍在现限值内，限值不动。
   - 第二次显式上调（批 1 第 6 组）：browser 7248 → 7312（实测 7161 B）、utils 7456 → 7584（实测 7425 B），均按 `computeLimit` 计算。增长来自本组的路由判定、PV url 出口策略、白屏调度。门禁当时是绿的，但两个包的余量掉到 87 B / 31 B，低于规则设计的噪声范围，不回调的话下次 CI 差几十字节就会误报。
   - 第三次显式上调（批 2 第 1 组）：core 22496 → 23120（实测 22656 B），按 `computeLimit` 计算。增长 602 B 全在 `batchSender.ts` 一段（用 HEAD 版本的实际构建逐段比对过），对应 L-01 / L-03 新增的 38 行生命周期代码；产物未压缩标识符，每行约 16 B。逐处停用检查各守一个尝试点，可省的只有两三处防御性冗余（约 30 B），没有为此动刀。
+  - 第四次显式上调（批 2 第 2 组）：core 23120 → 24672（实测 24178 B）、browser 7312 → 7376（实测 7228 B，含 C-24 的 +49 B）、web 1344 → 1360（实测 1286 B），均按 `computeLimit` 计算。browser 与 web 的门禁当时是绿的，但余量（84 B / 58 B）低于规则设计的噪声范围，一并回调。同一遍核对里 `web-performance` 也对齐了规则：9840 → 9872（实测 9673 B 没变；批 1 第 5 组时实测涨了 41 B、限值没动，余量 167 B 低于规则余量 193 B）。12 个入口的限值现在都等于 `computeLimit` 对当前实测的输出。
+  - core 这次涨 1522 B，查清了构成：用 HEAD 版本的实际构建逐段比对，变动都在本次改动的文件里（client / batchSender / transportData / behavior / external / index），其余段不变。**构建产物不剥离注释**——`dist/index.mjs` 里能直接搜到源码的文档注释；把当前产物里的注释去掉再压，core 是 24178 → 16376 B，注释占 32%（7802 B）。这次新增的是公共 API `flush` 的文档注释，加上把发送结果贯通四层的代码；两者各占多少没有单独量（要再构建一次 HEAD 版本），按改动行各自压缩量估算，注释约占四分之三。中途把增长归因给「`async` 被降级成生成器」，把新写的 `async` 改成 Promise 链后体积没变——target 是 es2020，`async` 原生输出，那次是误判。
+  - 未做（独立决定，会改变全部包的度量基准）：产物剥离注释。量纲是「用户下载的字节」，注释不该计入；怎么剥（构建期压空白 / 后处理 / 是否顺带压缩标识符）有取舍，产物的可读性会受影响。做的话 12 个入口的限值要整体重定，单独成一个提交。
 - [ ] **S-06 LICENSE 文件缺失**（对行）
   - 位置：`README.md:164` 链向不存在的 `LICENSE`。
   - 验收：仓库根有 MIT 的 `LICENSE`。
@@ -705,7 +722,7 @@ describe('P7 协议契约', () => {
 | 批次                | 条数 | 完成 |
 | ------------------- | ---- | ---- |
 | 批 1 正确性         | 24   | 24   |
-| 批 2 传输与生命周期 | 7    | 3    |
+| 批 2 传输与生命周期 | 7    | 5    |
 | 批 3 口径           | 7    | 0    |
 | 批 4 诊断力         | 9    | 0    |
 | 服务端与门禁最小集  | 6    | 1    |

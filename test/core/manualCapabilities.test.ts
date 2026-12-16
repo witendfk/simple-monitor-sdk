@@ -84,7 +84,10 @@ describe('S1 标准错误过滤', () => {
     const client = makeClient({ ignoreErrors: ['boom'] })
     const { buffered } = spyOnBuffered(client)
     client.captureException(new Error('boom from capture'))
-    await client.transport.flush()
+    // captureException 不返回 promise：等一个宏任务，让异步的 send 管道走完入队。
+    // （以前这里用 transport.flush() 当节拍器——那时 flush 在入队前空跑、什么都没发；
+    // 现在 flush 会真的把缓冲发出去，L-04）
+    await new Promise((resolve) => setTimeout(resolve, 0))
     expect(buffered()).toBe(1)
   })
 
@@ -99,10 +102,10 @@ describe('S1 标准错误过滤', () => {
 })
 
 describe('S1 captureException / captureMessage', () => {
-  it('captureException：Error 提取堆栈，wire 事件带堆栈与 customTag，manual 不被过滤', async () => {
+  it('captureException：Error 提取堆栈，wire 事件带堆栈与 customTag，manual 不被过滤', () => {
     const client = makeClient()
     client.captureException(new TypeError('captured!'), { tag: 'checkout' })
-    await client.transport.flush()
+    // 面包屑是同步写入的，不需要等；也不要用 transport.flush() 来「等」——它会真的发请求
     const envelopeEvent = client.breadcrumb.getStack()
     expect(envelopeEvent.some((b) => b.data === 'captured!')).toBe(true)
   })

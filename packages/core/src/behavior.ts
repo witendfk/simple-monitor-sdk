@@ -164,6 +164,11 @@ export class BehaviorTracker {
     return this.sender.bufferedCount
   }
 
+  /** 立即发出全部缓冲，返回是否都被服务端确认（语义见 BatchSender.flushAll） */
+  flush(): Promise<boolean> {
+    return this.sender.flushAll()
+  }
+
   /** 测试观测：本会话已消耗的行为采集预算（仅 behavior 事件计数） */
   get behaviorBudgetUsed(): number {
     return this.count

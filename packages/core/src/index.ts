@@ -4,9 +4,10 @@
  * 面向两类消费者：
  *  1. 平台包（browser/vue/react/web）：优先持有 MonitorClient 实例传递；
  *     不传时回落默认 client（getDefaultMonitorClient）。
- *  2. 兼容层：`breadcrumb` / `transportData` / `options` / `subscribeEvent` /
- *     `triggerHandlers` / `initCore` / `setSilentFlag` 指向默认 client 的对应成员，
- *     保持旧包名出口稳定（测试与旧接入代码可平滑迁移）。
+ *  2. 默认 client 便捷入口：`log` / `captureException` / `track` / `flush` / `subscribeEvent` /
+ *     `triggerHandlers` / `initCore` 都在调用时才取默认 client。导入本包不创建实例、不挂任何监听
+ *     （package.json 声明了 sideEffects: false，打包器可以整体摇掉没用到的部分）。
+ *     要拿默认 client 的成员，用 `getDefaultMonitorClient().transport` 之类的取法。
  */
 
 import type { InitOptions } from '@simple-monitor/types'
@@ -45,7 +46,7 @@ export { getDefaultMonitorClient, resetDefaultMonitorClient, silentConsoleScope 
 export { logger } from '@simple-monitor/utils'
 
 // ---- 手动上报 ----
-export { log, logToClient } from './external'
+export { log, logToClient, track, time, flush } from './external'
 export {
   captureException,
   captureMessage,
@@ -58,36 +59,25 @@ export {
 } from './external'
 export { matchesPattern } from './transportData'
 
-// ============ 默认 client 兼容出口（单例语义收敛到这里） ============
-
-const defaultClient = getDefaultMonitorClient()
-
-/** 默认 client 的面包屑（兼容出口；新代码请持有 client 实例） */
-export const breadcrumb = defaultClient.breadcrumb
-
-/** 默认 client 的上报引擎（兼容出口） */
-export const transportData = defaultClient.transport
-
-/** 默认 client 的配置（兼容出口） */
-export const options = defaultClient.options
+// ============ 默认 client 便捷入口（单例语义收敛到这里，调用时取实例） ============
 
 /**
- * 订阅默认 client 的事件总线（兼容出口）。
+ * 订阅默认 client 的事件总线。
  * 新代码请使用 `client.registry.subscribe({ type, callback, id })`（显式 id 幂等）。
  */
 export function subscribeEvent(handler: import('./subscribe').ReplaceHandler): boolean {
-  return defaultClient.registry.subscribe(handler)
+  return getDefaultMonitorClient().registry.subscribe(handler)
 }
 
-/** 触发默认 client 总线上的某类事件（兼容出口） */
+/** 触发默认 client 总线上的某类事件 */
 export function triggerHandlers(type: string, data: any): void {
-  defaultClient.registry.trigger(type, data)
+  getDefaultMonitorClient().registry.trigger(type, data)
 }
 
 /**
- * 初始化默认 client（兼容出口）。
+ * 初始化默认 client。
  * 返回 false 表示校验失败（缺 dsn/apikey），调用方应跳过后续采集器装载。
  */
 export function initCore(options: InitOptions = {}): boolean {
-  return defaultClient.init(options)
+  return getDefaultMonitorClient().init(options)
 }

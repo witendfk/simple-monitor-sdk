@@ -86,6 +86,8 @@ export class TransportData implements ITransportData {
   private readonly sender: BatchSender
   private lifecycleBound = false
   private replayed = false
+  /** 在途的 send 管道（beforePost 里的钩子可以是异步的，入队可能晚于 send 返回） */
+  private readonly pendingSends = new Set<Promise<void>>()
 
   constructor(deps: TransportDeps) {
     this.breadcrumb = deps.breadcrumb
@@ -452,17 +454,18 @@ export class TransportData implements ITransportData {
   }
 
   /**
-   * 核心发送方法
-   * 根据环境和配置选择上报方式
+   * 核心发送方法：处理数据并入队缓冲。
+   * 在途的管道记入 pendingSends——flush 要先等它们入队，否则「上报后立刻 flush」会漏发。
+   * 各 handler 以 fire-and-forget 方式调用（nativeTryCatch 只挡同步异常）：任何异步异常在此消化，
+   * 监控 SDK 不允许产生 unhandled rejection。
    */
-  async send(data: FinalReportType): Promise<void> {
-    try {
-      await this.sendInner(data)
-    } catch (error) {
-      // send 是各 handler 的 fire-and-forget 调用（nativeTryCatch 只挡同步异常）：
-      // 任何异步异常必须在此消化，监控 SDK 不允许产生 unhandled rejection
+  send(data: FinalReportType): Promise<void> {
+    const task = this.sendInner(data).catch((error) => {
       logger.error('transport send error:', error)
-    }
+    })
+    this.pendingSends.add(task)
+    void task.then(() => this.pendingSends.delete(task))
+    return task
   }
 
   private async sendInner(data: FinalReportType): Promise<void> {
@@ -514,9 +517,12 @@ export class TransportData implements ITransportData {
     }
   }
 
-  /** 立即 flush 全部缓冲（测试/销毁前用） */
-  async flush(): Promise<void> {
-    await this.sender.flushAll()
+  /** 立即发出全部缓冲，返回是否都被服务端确认（语义见 BatchSender.flushAll） */
+  flush(): Promise<boolean> {
+    // 先等在途的 send 管道走完入队（异步的 beforeDataReport 钩子）：调用时刻之前交进来的事件
+    // 一条都不能漏；等待期间又有新管道进来就接着等
+    if (this.pendingSends.size === 0) return this.sender.flushAll()
+    return Promise.all([...this.pendingSends]).then(() => this.flush())
   }
 
   /** 销毁上报通道：丢弃缓冲、停掉重试与重放、摘掉 online 监听——销毁后不再有任何发送行为 */

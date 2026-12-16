@@ -37,6 +37,9 @@ const KEEPALIVE_MAX_BYTES = 60_000
 /** beacon 单次上限（浏览器约 64KB，超限自动拆批——ADR-8 增补 7） */
 const BEACON_MAX_BYTES = 64 * 1024
 
+/** 缓冲中的一条载荷：目的地址 + 已就绪的事件数据（对 BatchSender 不透明，只负责按 dsn 分组投递） */
+type Payload = { dsn: string; data: any }
+
 export type ChannelState = 'active' | 'leaving'
 
 export interface BatchSenderDeps {
@@ -74,10 +77,10 @@ const replayInFlight = new WeakMap<EnvelopeCache, Promise<void>>()
 export class BatchSender {
   private state: ChannelState = 'active'
   /** dsn → 缓冲的载荷（保持到达顺序） */
-  private groups = new Map<string, Array<{ dsn: string; data: any }>>()
+  private groups = new Map<string, Payload[]>()
   private timer: ReturnType<typeof setTimeout> | null = null
-  /** 进行中的 flush（防并发重复发送同一组） */
-  private inFlight = new Set<string>()
+  /** 进行中的 flush（按 dsn）：防并发重复发送同一组；后来的 flush 等它结束再发期间新入队的 */
+  private inFlight = new Map<string, Promise<boolean>>()
   private readonly cache: EnvelopeCache
   /** destroy 后不再有任何发送行为：入队、重试、重放、离场全部停 */
   private destroyed = false
@@ -121,15 +124,14 @@ export class BatchSender {
       this.groups.set(dsn, group)
     }
     group.push({ dsn, data })
-    // inFlight 期间 flush 是 no-op（防并发重发），组必须自限防无界膨胀（§3.7 P1）：
-    // 超缓冲上限丢最老——监控数据可容忍丢失，对齐队列 MAXLEN「丢最老」语义
+    // 同组请求在途期间事件照样入队（flush 会等在途结束再发，不并发重发），组必须自限防无界
+    // 膨胀（§3.7 P1）：超缓冲上限丢最老——监控数据可容忍丢失，对齐队列 MAXLEN「丢最老」语义
     if (group.length >= MAX_BUFFERED_PER_DSN) {
       group.shift()
       logger.warn(`batchSender buffer overflow for ${dsn}, dropped oldest event`)
     }
     if (group.length >= MAX_BATCH_EVENTS) {
-      // 同组已有请求在途时这次 flush 是 no-op，也不挂定时器：在途期间积累的事件由 flush 的
-      // finally 在在途结束时补上触发源
+      // 同组已有请求在途时这次 flush 不会立即发，但触发源不会丢：它等着在途结束再发
       void this.flush(dsn)
       return
     }
@@ -167,58 +169,70 @@ export class BatchSender {
     }
   }
 
-  /** 立即 flush 全部组（定时器到期 / 测试 / destroy 前） */
-  async flushAll(): Promise<void> {
-    if (this.destroyed) return
-    const dsns = [...this.groups.keys()]
-    await Promise.all(dsns.map((dsn) => this.flush(dsn)))
+  /** 立即 flush 全部组（定时器到期 / 手动 flush / 测试）。返回所有缓冲是否都被服务端确认 */
+  flushAll(): Promise<boolean> {
+    if (this.destroyed) return Promise.resolve(false)
+    const sends = [...this.groups.keys()].map((dsn) => this.flush(dsn))
+    return Promise.all(sends).then((results) => results.every(Boolean))
   }
 
-  /** flush 指定组：组装信封 → 发送（fetch + 重试 + 离库兜底） */
-  async flush(dsn: string): Promise<void> {
-    if (this.destroyed) return
+  /**
+   * flush 指定组：组装信封 → 发送（fetch + 重试 + 离库兜底）。返回这组的缓冲是否被服务端确认
+   * （没有缓冲也算确认；被 beforeSend 钩子主动取消的不算失败，那是配置意图）。
+   *
+   * 同组已有请求在途时不并发（防重发），也不放弃：等它结束，再把期间新入队的一并发出去。
+   * 在途期间到期的定时器、满 10 条的定量触发都走这里——触发源不会被在途吞掉。
+   * 在途那一次的失败同样计入：调用方问的是「缓冲里的都送到了吗」。
+   */
+  flush(dsn: string): Promise<boolean> {
+    if (this.destroyed) return Promise.resolve(false)
     if (this.state === 'leaving') {
       const group = this.groups.get(dsn)
-      if (group) {
-        this.groups.delete(dsn)
-        this.flushLeaving(group)
-      }
-      return
+      if (!group) return Promise.resolve(true)
+      this.groups.delete(dsn)
+      return Promise.resolve(this.flushLeaving(group))
     }
-    if (this.inFlight.has(dsn)) return
+    const running = this.inFlight.get(dsn)
+    if (running) {
+      return running.then((sent) => this.flush(dsn).then((rest) => sent && rest))
+    }
     const group = this.groups.get(dsn)
-    if (!group || group.length === 0) return
-    this.inFlight.add(dsn)
-    this.groups.delete(dsn)
-    this.clearTimer()
-    try {
-      // 其他组仍在缓冲时必须重挂定时器：定时器是全局共享的，
-      // 否则 A 组 flush 会吃掉 B 组唯一的触发源（滞留到下一个事件进来）
-      if (this.groups.size > 0) {
-        this.scheduleTimer()
-      }
-      await this.sendWithRetry(dsn, group)
-    } catch (error) {
-      // 定时器触发的 flush 是 fire-and-forget（void），任何异常必须就地消化——
-      // 监控 SDK 自身不允许产生 unhandled rejection（CI 事故同类纪律）
-      logger.error('flush error:', error)
-      this.deps.onSendResult?.(false, dsn, group.length)
-    } finally {
-      this.inFlight.delete(dsn)
-      // 在途期间积累的同组事件没有触发源：add 里满 10 条触发的 flush 是 no-op，定时器也可能在
-      // 在途期间到期、被那次 no-op 消耗掉。在途结束时补上——已满 10 条的立即发（定量触发不因
-      // 在途而作废；突发流量下再等一个定时周期，100 条缓冲会丢最老），不足的挂定时器
-      const pending = this.groups.get(dsn)
-      if (pending && pending.length > 0) {
-        if (pending.length >= MAX_BATCH_EVENTS) void this.flush(dsn)
-        else this.scheduleTimer()
-      }
-    }
+    if (!group || group.length === 0) return Promise.resolve(true)
+    const run = this.sendGroup(dsn, group)
+    this.inFlight.set(dsn, run)
+    return run
   }
 
-  /** 离场同步通道：beacon 逐信封发送（不缓冲不重试，浏览器保证尽力送达） */
-  private flushLeaving(payloads: Array<{ dsn: string; data: any }>): void {
-    if (payloads.length === 0) return
+  /**
+   * 一次在途发送的执行体：取走缓冲、重挂其他组的定时器、消化一切异常。
+   * 定时器触发的 flush 是 fire-and-forget（void），任何异常必须就地消化——
+   * 监控 SDK 自身不允许产生 unhandled rejection（CI 事故同类纪律）
+   */
+  private sendGroup(dsn: string, payloads: Payload[]): Promise<boolean> {
+    this.groups.delete(dsn)
+    this.clearTimer()
+    // 其他组仍在缓冲时必须重挂定时器：定时器是全局共享的，
+    // 否则 A 组 flush 会吃掉 B 组唯一的触发源（滞留到下一个事件进来）
+    if (this.groups.size > 0) {
+      this.scheduleTimer()
+    }
+    return this.sendWithRetry(dsn, payloads)
+      .catch((error) => {
+        logger.error('flush error:', error)
+        this.deps.onSendResult?.(false, dsn, payloads.length)
+        return false
+      })
+      .finally(() => {
+        this.inFlight.delete(dsn)
+      })
+  }
+
+  /**
+   * 离场同步通道：beacon 逐信封发送（不缓冲不重试，浏览器保证尽力送达）。
+   * 返回这批是否全部被浏览器接收（beacon 拒收的段落了离线缓存，不算送达）
+   */
+  private flushLeaving(payloads: Payload[]): boolean {
+    if (payloads.length === 0) return true
     // 本方法在 pagehide/visibilitychange 监听器内同步执行：任何异常都会以
     // uncaught error 形式打进宿主页面——buildEnvelope / 钩子 / 序列化全部就地防护
     let built: { dsn: string; envelope: TransportEnvelope } | null
@@ -226,20 +240,21 @@ export class BatchSender {
       built = this.deps.buildEnvelope(payloads)
     } catch (error) {
       logger.error('buildEnvelope error (leaving):', error)
-      return
+      return false
     }
-    if (!built) return
+    if (!built) return true
     let url: string | false | void = built.dsn
     if (typeof this.deps.beforeSend === 'function') {
       try {
         url = this.deps.beforeSend(built.envelope, built.dsn)
       } catch (error) {
         logger.error('beforeSend hook error:', error)
-        return
+        return true
       }
     }
-    if (!url) return
+    if (!url) return true
     let json: string
+    let eventsLost = false
     try {
       json = JSON.stringify(built.envelope)
     } catch (error) {
@@ -258,13 +273,14 @@ export class BatchSender {
         }
         json = JSON.stringify(minimal)
       } catch {
-        return
+        return false
       }
+      eventsLost = true
     }
     // 单段路径：整体 ≤64KB（UTF-8 字节）直接发
     if (utf8ByteLength(json) <= BEACON_MAX_BYTES) {
-      this.sendLeavingPart(built.dsn, url as string, json, payloads.length)
-      return
+      const sent = this.sendLeavingPart(built.dsn, url as string, json, payloads.length)
+      return sent && !eventsLost
     }
     // 超限拆批（§3.3 P1）：按每个事件的真实 UTF-8 字节精确装箱——信封上下文开销恒定，
     // 每个事件恰好进入一个分片（旧实现每段从事件数组起点截取：后续事件丢失且首段重复；
@@ -275,6 +291,7 @@ export class BatchSender {
     // json = 上下文 + [e1,...,en]；事件数组段 = Σsize + (n-1) 逗号 + 2 方括号
     const overhead =
       utf8ByteLength(json) - (sizes.reduce((sum, n) => sum + n, 0) + events.length + 1)
+    let ok = true
     let start = 0
     while (start < events.length) {
       let bytes = overhead + 2
@@ -290,41 +307,43 @@ export class BatchSender {
         partJson = JSON.stringify({ ...built.envelope, events: events.slice(start, end) })
       } catch (error) {
         logger.error('leaving part serialize error:', error)
-        break
+        return false
       }
-      this.sendLeavingPart(built.dsn, url as string, partJson, end - start)
+      ok = this.sendLeavingPart(built.dsn, url as string, partJson, end - start) && ok
       start = end
     }
+    return ok
   }
 
-  /** 离场单段发送：成功即止；失败仅缓存本段（已接受分段不重放，§3.3 P1） */
-  private sendLeavingPart(dsn: string, url: string, json: string, count: number): void {
+  /** 离场单段发送：成功即止；失败仅缓存本段（已接受分段不重放，§3.3 P1）。返回 beacon 是否接收 */
+  private sendLeavingPart(dsn: string, url: string, json: string, count: number): boolean {
     try {
       const beacon = (globalThis as any)?.navigator?.sendBeacon
       if (typeof beacon === 'function' && beacon.call(globalThis.navigator, url, json)) {
         this.deps.onSendResult?.(true, dsn, count)
-        return
+        return true
       }
     } catch (error) {
       logger.error('sendBeacon error:', error)
     }
     void this.cache.save(String(url), json)
     this.deps.onSendResult?.(false, dsn, count)
+    return false
   }
 
   /** 主动期发送：gzip（可用时）→ fetch keepalive → 指数退避重试 → IndexedDB 兜底 */
-  private async sendWithRetry(
-    dsn: string,
-    payloads: Array<{ dsn: string; data: any }>
-  ): Promise<void> {
-    // 超过协议单信封上限时分片
+  private async sendWithRetry(dsn: string, payloads: Payload[]): Promise<boolean> {
+    // 超过协议单信封上限时分片；每个分片都要被确认
+    let ok = true
     for (let i = 0; i < payloads.length; i += LIMITS.maxEventsPerEnvelope) {
       const slice = payloads.slice(i, i + LIMITS.maxEventsPerEnvelope)
-      await this.sendSlice(dsn, slice)
+      ok = (await this.sendSlice(dsn, slice)) && ok
     }
+    return ok
   }
 
-  private async sendSlice(dsn: string, payloads: Array<{ dsn: string; data: any }>): Promise<void> {
+  /** 发送一个分片，返回它是否拿到服务端 2xx（没有可发的事件、被钩子取消都算 true） */
+  private async sendSlice(dsn: string, payloads: Payload[]): Promise<boolean> {
     // buildEnvelope / JSON.stringify 消费用户数据（beforeDataReport 钩子可注入任意对象，
     // 循环引用会让 stringify 抛错）——任何同步异常在此就地消化
     let built: { dsn: string; envelope: TransportEnvelope } | null
@@ -333,19 +352,19 @@ export class BatchSender {
     } catch (error) {
       logger.error('buildEnvelope error:', error)
       this.deps.onSendResult?.(false, dsn, payloads.length)
-      return
+      return false
     }
-    if (!built) return
+    if (!built) return true
     let url: string | false | void = built.dsn
     if (typeof this.deps.beforeSend === 'function') {
       try {
         url = this.deps.beforeSend(built.envelope, built.dsn)
       } catch (error) {
         logger.error('beforeSend hook error:', error)
-        return
+        return true
       }
     }
-    if (!url) return
+    if (!url) return true
 
     let json: string
     try {
@@ -354,7 +373,7 @@ export class BatchSender {
       // 循环引用等序列化失败：丢弃本批并告警，不让异常逃逸成 unhandled rejection
       logger.error('envelope serialize error:', error)
       this.deps.onSendResult?.(false, dsn, payloads.length)
-      return
+      return false
     }
     const { body, gzip } = await maybeGzip(json)
     const contentType = gzip ? 'application/gzip' : 'application/json'
@@ -367,7 +386,7 @@ export class BatchSender {
     let backoff = BACKOFF_BASE_MS
     while (attempt < MAX_ATTEMPTS) {
       // destroy 后不再发起下一次尝试（在退避等待中被销毁的情况）
-      if (this.destroyed) return
+      if (this.destroyed) return false
       attempt += 1
       try {
         const res = await fetch(url as string, {
@@ -380,7 +399,7 @@ export class BatchSender {
         })
         if (res.ok) {
           this.deps.onSendResult?.(true, dsn, payloads.length)
-          return
+          return true
         }
         // 429/503 限流：尊重 Retry-After；其余 4xx 直接放弃（重试无意义）
         if (res.status === 429 || res.status === 503) {
@@ -400,7 +419,7 @@ export class BatchSender {
         }
         logger.error(`上报被服务端拒绝（${res.status}），丢弃本批 ${payloads.length} 条`)
         this.deps.onSendResult?.(false, dsn, payloads.length)
-        return
+        return false
       } catch {
         // 网络错误：退避后重试
         await sleep(backoff + Math.random() * BACKOFF_JITTER_MS)
@@ -408,15 +427,16 @@ export class BatchSender {
       }
     }
     // 重试耗尽：落库待重放。destroy 后不落——落了缓存就等于下次页面加载还会发出去
-    if (this.destroyed) return
+    if (this.destroyed) return false
     await this.cache.save(String(url), json)
     this.deps.onSendResult?.(false, dsn, payloads.length)
+    return false
   }
 
   /**
    * 启动时重放离线缓存：确认 2xx 才删除对应条目，网络失败/非 2xx 保留待下轮
    * （§3.8 P1：旧实现取走即删，重放失败即丢信封）。堆积由缓存上限（50 条丢最老）
-   * 与过期（3 天）兜底，不因失败保留而无限增长。
+   * 与过期（3 天）兜底，不因失败保留而无限增长。手动 flush 不触发它（只发当前缓冲）。
    *
    * 单飞（按缓存实例）：每个 sender 都监听 online，不锁的话同一个存储会被各重放一遍；
    * 重放进行中再来 online 也不叠加。
@@ -472,7 +492,7 @@ export class BatchSender {
   }
 
   /**
-   * 销毁：丢弃缓冲、摘掉 online 监听，之后不再有任何发送行为。
+   * 销毁：丢弃缓冲、摘掉 online 监听，之后不再有任何发送行为（flush 一律返回 false）。
    * 只清缓冲挡不住这些：在途的重试会继续跑到耗尽并落缓存（落了缓存就等于下次页面加载还会
    * 发出去），online 一来缓存照样被重放。所以重试与重放在每个尝试点都看停用标志。
    */

@@ -28,10 +28,13 @@ init({
 - 性能：FP / FCP / LCP / CLS / INP / FPS / CCP / RT（web-performance）
 - 卸载可靠上报（sendBeacon 兜底）
 
-## 框架适配（re-export）
+## 框架适配（子路径）
+
+主入口零框架依赖，按需从子路径引入：
 
 ```ts
-import { MonitorVue, ErrorBoundary, errorBoundaryReport } from '@simple-monitor/web'
+import { MonitorVue } from '@simple-monitor/web/vue'
+import { ErrorBoundary, errorBoundaryReport } from '@simple-monitor/web/react'
 
 // Vue3 / Vue2
 app.use(MonitorVue)
@@ -45,6 +48,23 @@ app.use(MonitorVue)
 ### `init(options: InitOptions = {}): boolean`
 门面入口，幂等（防重复初始化），返回是否启动成功。内部编排 browser init + web-performance（性能走 core transport，`eventType:performance` → trackDsn、不去重）。
 
+### `flush(timeout = 5000): Promise<boolean>`
+立即发出错误/性能与行为/API 两个通道的全部缓冲，不等 5 秒定时 / 10 条阈值——路由跳转前、单测断言前用。`true`：缓冲里的事件都已被服务端确认（拿到 2xx，或被发送前钩子主动取消；缓冲为空也是 `true`）。`false`：网络错误 / 5xx 重试耗尽（事件已进离线缓存，下次页面加载或网络恢复时重放）、4xx 拒绝、信封组装失败，或超过 `timeout` 还没发完。超时只是不再等，在途请求与后台重试照常进行。
+
+### `track(name, props?)` / `time(name)`
+代码埋点 / 代码测速（转出 core 实现，落在默认 client 上）。`time(name)` 返回 `end` 函数，调用时上报一条带 `props.durationMs` 的 track 事件。
+
+### `log(data)` / `captureException(err, hint?)` / `captureMessage(message, hint?)`
+手动上报（转出 core 实现）。手动捕获不受 `ignoreErrors` / `allowUrls` / `denyUrls` 过滤。
+
+### `setUser(user | null)` / `setTag(key, value)` / `setConsent(granted)` / `trackPageView(options?)`
+用户身份、自由标签、consent 授予状态；`trackPageView` 是手动形态的 PV 上报。
+
+### `getDefaultMonitorClient()`
+取默认 client（手动 API 都落在它上面），可进一步拿到 `client.transport` / `client.breadcrumb` 等成员。
+
+> 引入本包没有副作用：不创建默认实例、不挂任何监听，`init()` 之后才开始采集。
+
 ### `toPerformanceReport(reportData: unknown): PerformanceReportData | null`
 把 web-performance 的上报（单个 `IMetrics` 或批量 `IMetricsObj`）转成 core 的性能上报数据：数值型指标是 `{ value, score?, detail? }`，对象型的（NavigationTiming / RT / INP / ACT）保持扁平。`init` 内部用它；自行编排 `WebVitals` 并接自定义传输时可直接复用。
 
@@ -52,7 +72,7 @@ app.use(MonitorVue)
 手动上报日志（转出 core 实现）。
 
 ### `MonitorVue` / `ErrorBoundary` / `errorBoundaryReport`
-框架适配 API（从 `@simple-monitor/vue` / `@simple-monitor/react` re-export）。
+框架适配 API，来自子路径 `@simple-monitor/web/vue` / `@simple-monitor/web/react`（打包产物分别是 `@simple-monitor/vue` / `@simple-monitor/react`）。
 
 ## 依赖
 

@@ -6,6 +6,7 @@
  *
  * 生命周期：
  *  - init(options)：校验必填项 → 绑定配置 → 绑定离场监听。返回 false 表示校验失败未启动。
+ *  - flush(timeout)：立即发出两个通道的缓冲，返回是否都被服务端确认。
  *  - destroy()：停止上报（disabled）+ 清空总线/面包屑/开关。原生补丁的还原由
  *    instrumentation 层（browser）持有 original 引用自行负责（见 browser/replace.ts）。
  */
@@ -26,6 +27,9 @@ import {
 } from './external'
 import { logger, setPrivacyMaskEnabled } from '@simple-monitor/utils'
 import { SDK_NAME, SDK_VERSION } from '@simple-monitor/shared'
+
+/** flush() 的默认等待上限：盖住完整退避阶梯（0.5s + 1s + 2s），请求快速失败时约 4 秒内出结果 */
+const FLUSH_TIMEOUT_MS = 5000
 
 export class MonitorClient {
   /** 事件总线：采集器 trigger，处理器 subscribe */
@@ -123,6 +127,31 @@ export class MonitorClient {
   /** 上报一条数据（错误 / 性能 / 行为），走 client 自己的上报引擎 */
   async send(data: ReportDataType | any): Promise<void> {
     return this.transport.send(data)
+  }
+
+  /**
+   * 立即发出两个通道（错误/性能、行为/API）的全部缓冲，不等 5 秒定时 / 10 条阈值。
+   * 返回 true：调用时刻缓冲里的事件都已处理完，且没有发送失败——拿到 2xx，或被发送前钩子
+   * 主动取消（取消是配置意图，不算失败）；缓冲为空也是 true。
+   * 返回 false：网络错误 / 5xx 重试耗尽（事件已进离线缓存，下次页面加载或网络恢复时重放）、
+   * 服务端 4xx 拒绝、信封组装失败，或超过 timeout 还没发完。
+   *
+   * 超时只是不再等：在途请求与后台重试照常进行，不会因为返回而中断。离线缓存里的旧信封
+   * 不在这里重放。timeoutMs 传 0 表示一直等到发完为止。
+   */
+  flush(timeoutMs: number = FLUSH_TIMEOUT_MS): Promise<boolean> {
+    if (this.destroyed) return Promise.resolve(false)
+    const done = Promise.all([this.transport.flush(), this.behavior.flush()]).then(
+      ([errors, behavior]) => errors && behavior
+    )
+    if (!(timeoutMs > 0)) return done
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => resolve(false), timeoutMs)
+      done.then((ok) => {
+        clearTimeout(timer)
+        resolve(ok)
+      })
+    })
   }
 
   /**
