@@ -1,7 +1,8 @@
 {
   "updatedAt": "2026-12-16",
   "limits": {
-    "browser": 7808,
+    "browser": 8416,
+    "browser/precollect": 576,
     "core": 24848,
     "protocol": 3808,
     "react": 912,
@@ -11,6 +12,7 @@
     "vue": 752,
     "web": 1472,
     "web-performance": 10576,
+    "web/loader": 208,
     "web/react": 928,
     "web/vue": 768
   }

@@ -11,6 +11,7 @@
       "@simple-monitor/utils": ["./packages/utils/src"],
       "@simple-monitor/core": ["./packages/core/src"],
       "@simple-monitor/browser": ["./packages/browser/src"],
+      "@simple-monitor/browser/precollect": ["./packages/browser/src/precollect"],
       "@simple-monitor/vue": ["./packages/vue/src"],
       "@simple-monitor/react": ["./packages/react/src"],
       "@simple-monitor/web": ["./packages/web/src"],

@@ -22,24 +22,50 @@ import { viewIdFromUrl } from './viewId'
 import { trackPageViewInternal } from './behaviors'
 
 /**
+ * 预采集回放（L-05）经同一条总线分发：载荷包一层，带上错误真正发生的时刻。
+ * 时间戳默认在处理时刻取；回放不覆盖的话，init 之前的错误全被记成 init 那一刻。
+ */
+export interface ReplayEnvelope<T = unknown> {
+  replay: T
+  time: number
+}
+
+export function replayEnvelope<T>(replay: T, time: number): ReplayEnvelope<T> {
+  return { replay, time }
+}
+
+/** 拆出真实载荷与发生时刻；不是回放载荷就没有时刻 */
+function unwrapReplay(data: unknown): { data: unknown; time?: number } {
+  if (data && typeof data === 'object' && 'replay' in data) {
+    const envelope = data as ReplayEnvelope
+    return { data: envelope.replay, time: envelope.time }
+  }
+  return { data }
+}
+
+/**
  * 订阅 JS 运行时错误（window error 事件分流后的代码错误通道）
  */
 export function handleError(client: MonitorClient): void {
   client.registry.subscribe({
     type: EventTypes.ERROR,
     id: 'browser.js-error',
-    callback: (data) => {
+    callback: (raw) => {
+      const { data, time } = unwrapReplay(raw)
       if (client.isSilent(EventTypes.ERROR)) return
 
-      const parsed = extractErrorStack(
-        normalizeThrown((data && data.error) || data),
-        Severity.Normal
-      )
+      // ErrorEvent 取它带的 error；没有（跨域脚本的 error 为 null、或直接分发原始抛出值）就用载荷本身
+      const thrown =
+        data && typeof data === 'object' && 'error' in data
+          ? (data as { error?: unknown }).error
+          : undefined
+      const parsed = extractErrorStack(normalizeThrown(thrown || data), Severity.Normal)
       if (!parsed) return
 
       parsed.type = ErrorTypes.JAVASCRIPT_ERROR
       // viewId 在捕获时刻打标：批量上报（5s 窗口）内的路由切换不影响错误归因（M3）
       parsed.viewId = client.viewId || undefined
+      if (time !== undefined) parsed.time = time
 
       client.breadcrumb.push({
         type: BreadCrumbTypes.CODE_ERROR,
@@ -62,11 +88,13 @@ export function handleResourceError(client: MonitorClient): void {
   client.registry.subscribe({
     type: EventTypes.RESOURCE_ERROR_EVENT,
     id: 'browser.resource-error',
-    callback: (data: ResourceErrorTarget) => {
+    callback: (raw) => {
+      const { data, time } = unwrapReplay(raw)
       if (client.isSilent(EventTypes.RESOURCE_ERROR_EVENT)) return
 
-      const parsed = resourceTransform(data)
+      const parsed = resourceTransform(data as ResourceErrorTarget)
       parsed.viewId = client.viewId || undefined
+      if (time !== undefined) parsed.time = time
 
       client.breadcrumb.push({
         type: BreadCrumbTypes.RESOURCE,
@@ -88,16 +116,18 @@ export function handleUnhandledRejection(client: MonitorClient): void {
   client.registry.subscribe({
     type: EventTypes.UNHANDLEDREJECTION,
     id: 'browser.unhandledrejection',
-    callback: (reason: unknown) => {
+    callback: (raw) => {
+      const { data, time } = unwrapReplay(raw)
       if (client.isSilent(EventTypes.UNHANDLEDREJECTION)) return
 
-      const source = normalizeThrown(reason, 'unhandledrejection')
+      const source = normalizeThrown(data, 'unhandledrejection')
 
       const parsed = extractErrorStack(source, Severity.Low)
       if (!parsed) return
 
       parsed.type = ErrorTypes.PROMISE_ERROR
       parsed.viewId = client.viewId || undefined
+      if (time !== undefined) parsed.time = time
 
       client.breadcrumb.push({
         type: BreadCrumbTypes.UNHANDLEDREJECTION,

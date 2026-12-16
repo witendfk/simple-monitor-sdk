@@ -39,6 +39,7 @@ init({
 - **防自循环**：SDK 自身的 `/report` 被 `isSdkTransportUrl` 拦截
 - **只装一次**：原生包装与监听每页只装一次，重复 init 不叠层；事件在发生时交给当前绑定的 client
 - **可停止、可重来**：`destroy()` 解绑后包装直通（宿主行为不变），同一页面可以重新 init
+- **init 之前的错误可补报**：`precollect()` 只挂 `error` / `unhandledrejection` 入队；`init` 装配采集器时封存队列，按发生时刻回放到正式通道（静默开关、过滤、去重照样生效）。队列上限 100 条，超出的条数以一条面包屑随错误上报
 - **钩子 try-catch**：单点失败不阻断主链路
 - **采样不伤原响应**：响应体采样用的克隆体与原响应同寿命。Node 自带的 fetch（undici）会在克隆体被回收时取消原响应里那条分支，业务晚读的响应会因此失效（C-24）；以原响应为键持有克隆体后不再发生，原响应被丢弃时两边一起回收
 - **silentXxx 开关**：`silentError` / `silentXhr` / `silentFetch` / `silentConsole` / `silentDom` / `silentHistory` / `silentUnhandledrejection`
@@ -53,6 +54,9 @@ init({
 
 ### `setupReplace(client)`
 装载全部原生采集器（一般由 `init` 调用，不需手动）。
+
+### `precollect()`
+来自子路径 `@simple-monitor/browser/precollect`——零依赖的单独入口，要能在 SDK 主体之前加载。幂等；没有 `window` 时不做任何事；采集器已装配过之后再调也是 no-op。一般经门面 `@simple-monitor/web/loader` 使用。
 
 ### `log(data)` / `captureException` / `captureMessage` / `track` / `time` / `flush` / `setUser` / `setTag` / `setConsent`
 手动上报（转出 core 实现，落在默认 client 上）；`flush(timeout?)` 把两个通道的缓冲立即发出并返回是否都被服务端确认。

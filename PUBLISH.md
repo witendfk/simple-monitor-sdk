@@ -37,7 +37,7 @@ npm description 已按层标注（`[internal]` 前缀 = 无独立兼容承诺）
 
 | 层 | 包 | 承诺 |
 | --- | --- | --- |
-| 主入口 | `@simple-monitor/web` | 业务唯一推荐入口：semver + CHANGELOG + 破坏性变更发版 |
+| 主入口 | `@simple-monitor/web`（含 `web/loader` 子路径：init 之前预采集错误，转出 `browser/precollect`） | 业务唯一推荐入口：semver + CHANGELOG + 破坏性变更发版 |
 | 框架适配 | `web/vue` 子路径、`@simple-monitor/vue`、`@simple-monitor/react` | 面向框架组织；peer dep 由宿主提供 |
 | 独立场景 | `@simple-monitor/web-performance` | 可脱离错误采集单独接入 |
 | 内部构建块 | protocol¹ / types / utils / shared / core / browser | `[internal]`：SDK 与服务端的实现细节，无独立迁移承诺；直接引用视为高级场景 |

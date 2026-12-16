@@ -5,6 +5,8 @@ export default defineConfig({
     index: 'src/index.ts',
     react: 'src/react.ts',
     vue: 'src/vue.ts',
+    // loader（L-05）：只转出 browser 的 precollect，不拉 SDK 主体
+    loader: 'src/loader.ts',
   },
   format: ['esm', 'cjs'],
   dts: true,

@@ -42,16 +42,17 @@ types / shared（契约） → utils（AOP replaceOld、微任务队列、mask �
             错误捕获、行为采集、白屏检测）
           web-performance（纯性能计算引擎：自研 Web Vitals + NT/RT/FPS/LongTask）
   → 框架适配：vue（errorHandler）/ react（ErrorBoundary + 组件名解析）
-  → 门面：web（一个 init 全量接入；主入口零框架依赖，react/vue 走子路径 @simple-monitor/web/react|/vue）
+  → 门面：web（一个 init 全量接入；主入口零框架依赖，react/vue 走子路径 @simple-monitor/web/react|/vue；
+          loader 子路径只转出 browser 的预采集，不拉 SDK 主体）
 ```
 
 - **core 是组合根**：`MonitorClient` 类 + 显式依赖注入（transport/storage 皆可替换），`init()` 为创建默认全局实例的语法糖。
-- **ADR-3 统一拦截层**：原生 API 包装只发生在 browser 包；web-performance 订阅事件总线拿数据（独立使用时保留自有 proxy 兜底）。
+- **ADR-3 统一拦截层**：原生 API 包装只发生在 browser 包；web-performance 订阅事件总线拿数据（独立使用时保留自有 proxy 兜底）。init 之前的错误也由 browser 接：零依赖的预采集入口（`browser/precollect`，业务经 `@simple-monitor/web/loader` 调用）只挂 error / unhandledrejection 入队，装配采集器时封存队列、按发生时刻回放进同一条链。
 - **多实例语义**：同一时刻一页一 client（页面级 instrumentation 每页只装一次，事件在发生时交给当前绑定的实例），模块级状态全部进实例。`destroy()` 后可同页重新 init：browser 采集器换绑新实例、web-performance 引擎销毁重建（`lib/lifecycle.ts` 登记的监听 / 定时器 / observer 随实例释放）。
 
 ### 2.2 三条数据流
 
-**错误**：原生补丁/监听 → triggerHandlers 事件总线（handler：silent 检查 → transform 规范化 → 进面包屑 → 条件 send）→ transportData（errorId 抑制客户端重复上报 → 组装信封 + 面包屑 + deviceInfo → 通道状态机选择）→ BatchSender（5s/10 条 flush，gzip，退避重试）→ 失败进 IndexedDB（HTTP 2xx 后删除；sendBeacon 仅尽力送达）。
+**错误**：原生补丁/监听（init 之前由 loader 预采集，装配时回放）→ triggerHandlers 事件总线（handler：silent 检查 → transform 规范化 → 进面包屑 → 条件 send）→ transportData（errorId 抑制客户端重复上报 → 组装信封 + 面包屑 + deviceInfo → 通道状态机选择）→ BatchSender（5s/10 条 flush，gzip，退避重试）→ 失败进 IndexedDB（HTTP 2xx 后删除；sendBeacon 仅尽力送达）。
 
 **性能**：PerformanceObserver（buffered + firstHiddenTime 过滤）→ web-performance MetricsStore → reportCallback（普通 rIC / 紧急同步）→ web 门面转 core 传输（不去重；门面把 IMetrics 的 value / score / detail 原样交 core，对象型主值的指标保持扁平——2026-12-15 前只传 value，全指标评分与长任务三档在门面形态下丢失）。批量形态（门面默认）的离场上报是编排层的一次 flush：先跑各指标登记的定稿器（CLS / LCP / INP / LongTask / FPS / RT 终值入库），再取走尚未上报的指标紧急上报——按指标记已报，来回切标签不重报、晚采到的不丢（2026-12-15；此前指标各自监听 hidden 且与 flush 的先后取决于注册顺序，关标签同批重复 4 次、INP 终值丢失）。
 

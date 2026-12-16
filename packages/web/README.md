@@ -28,6 +28,26 @@ init({
 - 性能：FP / FCP / LCP / CLS / INP / FPS / CCP / RT（web-performance）
 - 卸载可靠上报（sendBeacon 兜底）
 
+## 异步加载：先接住 init 之前的错误（loader）
+
+脚本异步加载 / 懒加载时，`init()` 之前的 JS 错误、未处理的 Promise rejection、资源加载失败没人接。在入口最前面调一次 `precollect()`：
+
+```ts
+import { precollect } from '@simple-monitor/web/loader'
+
+precollect() // 只挂 error / unhandledrejection 两个监听，不上报
+
+// …之后（可以是动态 import SDK 之后）
+init({ dsn: 'https://up.example.com/report', apikey: 'your-apikey' })
+// init 时把这段时间的错误按发生时刻补报上去
+```
+
+- `@simple-monitor/web/loader` 是单独入口，不拉 SDK 主体，可以比 `@simple-monitor/web` 早加载。
+- 回放走与实时采集相同的处理：静默开关、`ignoreErrors` 等过滤、去重都照样生效；时间戳是错误真正发生的时刻。
+- 队列上限 100 条，超出的只计数，回放后以一条面包屑随错误上报。
+- init 之后的错误只走正式通道——loader 到此为止，`destroy()` 后也不恢复。`init` 校验失败时不取走队列，修正配置后重新 init 照常补报。没有 `window`（SSR / Node）时 `precollect()` 什么都不做。
+- 必须写成显式调用：本包声明了 `sideEffects: false`，`import '@simple-monitor/web/loader'` 这种纯副作用导入会被打包器摇掉。
+
 ## 框架适配（子路径）
 
 主入口零框架依赖，按需从子路径引入：
@@ -64,6 +84,9 @@ await flush() // 可选：把缓冲里的事件发出去
 destroy()
 init({ dsn: 'https://up.example.com/report', apikey: 'your-apikey', release: 'v2' }) // 同一页面重新开始，用的是新实例
 ```
+
+### `precollect()`
+来自 `@simple-monitor/web/loader`：init 之前先把全局错误接住，见上面「异步加载」一节。
 
 ### `flush(timeout = 5000): Promise<boolean>`
 立即发出错误/性能与行为/API 两个通道的全部缓冲，不等 5 秒定时 / 10 条阈值——路由跳转前、单测断言前用。`true`：缓冲里的事件都已被服务端确认（拿到 2xx，或被发送前钩子主动取消；缓冲为空也是 `true`）。`false`：网络错误 / 5xx 重试耗尽（事件已进离线缓存，下次页面加载或网络恢复时重放）、4xx 拒绝、信封组装失败，或超过 `timeout` 还没发完。超时只是不再等，在途请求与后台重试照常进行。

@@ -11,7 +11,7 @@
  * replaceOld 的 __monitor_wrapped 标记防同方法被其他库重复包装。
  */
 
-import { EventTypes, HttpTypes } from '@simple-monitor/types'
+import { EventTypes, HttpTypes, BreadCrumbTypes, Severity } from '@simple-monitor/types'
 import {
   on,
   replaceOld,
@@ -21,10 +21,13 @@ import {
   throttle,
   htmlElementAsString,
   getLocationHref,
+  logger,
 } from '@simple-monitor/utils'
 import type { MonitorClient } from '@simple-monitor/core'
 import type { ResourceErrorTarget, MonitorHttp, MonitorXMLHttpRequest } from '@simple-monitor/types'
 import { getInstrumentedClient } from './currentClient'
+import { replayEnvelope } from './handleEvents'
+import { PRECOLLECT_KEY, type PrecollectedError, type PrecollectState } from './precollect'
 
 /**
  * 判断 event.target 是否为资源元素（img/script/link 等）。
@@ -35,8 +38,37 @@ function isResourceTarget(target: EventTarget | null): target is HTMLElement {
 }
 
 /**
- * 监听全局 error 事件，分流「代码错误」与「资源错误」。
+ * 全局 error 事件 → 分流「代码错误」与「资源错误」并分发。
  * 两者使用独立静默开关（ERROR / RESOURCE_ERROR_EVENT），互不连带。
+ * `time` 只在回放预采集的错误时传（L-05）。
+ */
+function dispatchWindowError(client: MonitorClient, e: Event, time?: number): void {
+  const target = e.target as EventTarget | null
+
+  // 资源错误：target 是元素
+  if (isResourceTarget(target)) {
+    if (client.isSilent(EventTypes.RESOURCE_ERROR_EVENT)) return
+    const element = target as HTMLElement
+    const payload = {
+      target: element,
+      src: (element as HTMLImageElement).src || element.getAttribute('src') || '',
+      href: element.getAttribute('href') || '',
+      localName: element.localName,
+    } as ResourceErrorTarget
+    client.registry.trigger(
+      EventTypes.RESOURCE_ERROR_EVENT,
+      time === undefined ? payload : replayEnvelope(payload, time)
+    )
+    return
+  }
+
+  // 代码错误：走通用 error 通道
+  if (client.isSilent(EventTypes.ERROR)) return
+  client.registry.trigger(EventTypes.ERROR, time === undefined ? e : replayEnvelope(e, time))
+}
+
+/**
+ * 监听全局 error 事件，分流「代码错误」与「资源错误」。
  */
 export function listenError(): void {
   on(
@@ -44,28 +76,55 @@ export function listenError(): void {
     'error',
     (e: Event) => {
       const client = getInstrumentedClient()
-      if (!client) return
-      const target = e.target as EventTarget | null
-
-      // 资源错误：target 是元素
-      if (isResourceTarget(target)) {
-        if (client.isSilent(EventTypes.RESOURCE_ERROR_EVENT)) return
-        const element = target as HTMLElement
-        client.registry.trigger(EventTypes.RESOURCE_ERROR_EVENT, {
-          target: element,
-          src: (element as HTMLImageElement).src || element.getAttribute('src') || '',
-          href: element.getAttribute('href') || '',
-          localName: element.localName,
-        } as ResourceErrorTarget)
-        return
-      }
-
-      // 代码错误：走通用 error 通道
-      if (client.isSilent(EventTypes.ERROR)) return
-      client.registry.trigger(EventTypes.ERROR, e)
+      if (client) dispatchWindowError(client, e)
     },
     true // 捕获阶段 —— 资源错误必须在此阶段捕获
   )
+}
+
+/**
+ * 封存预采集队列并取走全部条目（采集层装配时调用，每页只取得到一次）。
+ * 没装过 loader 也留一份已封存的状态：此后再调 precollect() 不会重复挂监听。
+ */
+function takePrecollected(): { queue: PrecollectedError[]; dropped: number } {
+  if (typeof window === 'undefined') return { queue: [], dropped: 0 }
+  const globals = window as unknown as Record<string, PrecollectState | undefined>
+  const state = globals[PRECOLLECT_KEY] ?? { sealed: true, queue: [], dropped: 0 }
+  state.sealed = true
+  globals[PRECOLLECT_KEY] = state
+  return { queue: state.queue.splice(0), dropped: state.dropped }
+}
+
+/**
+ * 回放预采集的错误（L-05）：封存队列，把每条原始事件按发生时刻交给正式通道。
+ * 与实时采集走同一套处理（静默开关、规范化、面包屑、过滤、去重），只是时间是它真正发生的时刻。
+ */
+export function replayPrecollected(client: MonitorClient): void {
+  const { queue, dropped } = takePrecollected()
+  for (const item of queue) {
+    try {
+      if (item.type === 'unhandledrejection') {
+        const reason = (item.event as PromiseRejectionEvent).reason
+        client.registry.trigger(EventTypes.UNHANDLEDREJECTION, replayEnvelope(reason, item.time))
+      } else {
+        dispatchWindowError(client, item.event, item.time)
+      }
+    } catch {
+      /* 单条回放失败不影响其余，也不向宿主抛 */
+    }
+  }
+  if (dropped > 0) {
+    // logger 默认关着：丢了多少要进数据，而不只是控制台。这条面包屑随之后的错误信封上报
+    const message = `SDK 初始化之前有 ${dropped} 条错误超出预采集队列上限，未上报`
+    client.breadcrumb.push({
+      type: BreadCrumbTypes.CUSTOMER,
+      category: client.breadcrumb.getCategory(BreadCrumbTypes.CUSTOMER),
+      data: { message, dropped },
+      level: Severity.Warning,
+      time: getTimestamp(),
+    })
+    logger.warn(`[precollect] ${message}`)
+  }
 }
 
 /**

@@ -595,10 +595,20 @@ describe('P7 协议契约', () => {
   - 默认超时 5000 ms：盖住完整退避阶梯（0.5 + 1 + 2 秒），请求快速失败时约 4 秒出结果。超时只是不再等，不打断在途请求与后台重试；传 `0` 一直等到发完。离线缓存里的旧信封不在这里重放。
   - 用例：`test/core/clientFlush.test.ts`（4 条）、`test/core/batchSenderLifecycle.test.ts` 的 L-04 段（5 条）、`test/web/facade.test.ts` 1 条；C-22 的两条用例按新机制改写。`test/core/manualCapabilities.test.ts` 有两条用例把 `transport.flush()` 当「等入队」的节拍器用——那正是老行为空跑的证据——改成一个宏任务。
   - 体积：core 22656 → 24178 B，见 S-05 第四次显式上调。
-- [ ] **L-05 预收集队列**（对行）
-  - 问题：异步脚本下 init 之前的错误直接丢，没有 loader 占位。
-  - 修复：新增子路径 `@simple-monitor/web/loader`，init 前只挂 `error` 和 `unhandledrejection` 并排队，init 后回放。
-  - 验收：loader 排 3 条错误后 init，全部上报且各 1 次。
+- [x] **L-05 预收集队列**（对行）
+  - 问题：异步脚本下 init 之前的错误直接丢，没有 loader 占位。对照组实测：不装 loader，init 之前派发的错误零上报。
+  - 落点与清单写的不同：子路径 `@simple-monitor/web/loader` 保留，但实现与回放都在 browser（`packages/browser/src/precollect.ts`，单独构建成 `@simple-monitor/browser/precollect`）——原生监听只发生在 browser 是本仓库的既定分层，web 那一层只转出。回放放在采集层的装配里（`setupReplace`），直接用 `@simple-monitor/browser` 的 `init` 同样补报，不依赖门面。
+  - 用法是显式调用 `precollect()`，不是「导入即生效」：十包都声明了 `sideEffects: false`，纯副作用导入会被打包器摇掉。预采集模块零 import（用例锁在源码层面），要能在 SDK 主体之前加载。
+  - 回放走正式通道：经同一条总线分发，载荷包一层带上发生时刻（`ReplayEnvelope`）。静默开关、`ignoreErrors` 过滤、去重都照样生效；时间戳是错误真正发生的时刻——不覆盖的话，init 之前的错误全被记成 init 那一刻。JS / Promise / 资源三条通道都覆盖。
+  - 不重复采集：装配时封存队列，每页只取得到一次。封存之后 loader 的监听还在，但不再入队；没装过 loader 也留一份已封存的状态，`precollect()` 在 init 之后才被调用时不会重复挂监听。队列不随 destroy 恢复——显式停止之后再采，改变的是 destroy 的含义。
+  - init 校验失败不取走队列（回放在装配里，校验失败走不到），修正配置后重新 init 照常补报。
+  - 上限 100 条，留最早的（根因通常在前面），超出的只计数。丢了多少要进数据：`logger` 默认关着，所以回放后压一条面包屑（带 `dropped` 字段），随之后的错误信封上报。
+  - 状态挂在 window 上（`__Monitor__precollect__`）：loader 与 SDK 主体分两个脚本加载时也认得同一份队列。没有 window 时 no-op。
+  - 验收（P2）：loader 排 3 条错误（JS / Promise / 资源）后 init，全部上报且各 1 次。
+  - 结果（2026-12-16）：验收全绿。用例 `test/web/precollect.test.ts`（8 条）、`test/web/loader.test.ts`（3 条）、`test/browser/precollect.test.ts`（1 条）。先只做 loader 那一半，跑出有意义的红：对照组过，其余 7 条都是「入了队、没人回放」。判别力用变异核对：移交时不封存 / 回放不覆盖时间 / 装配后不回放 / 先回放后校验 / 不留封存标记 / 队列不设上限 / 不留丢弃说明，七处各自打红对应用例。
+  - 写用例踩的两个坑：① 用 spy 替换 `transport.send`，等于把过滤所在的整条管道跳过——「过滤同样生效」那条要放行真实 send，从 fetch 桩里读信封（错误消息在 `events[].error.message`）；② vitest 的 jsdom 环境把「页面上没有任何 `error` 监听」的 error 事件当成未捕获异常抛出（CI 判死）——对照组里放一个什么都不做的旁听者。
+  - 文档同步：SPEC §2.1、PRD §3.8 新增「预采集」行、ARCHITECTURE §2.1 与 §2.2、web 与 browser 的 README。根 tsconfig 的 `paths` 加了 `@simple-monitor/browser/precollect`——不加的话本地靠已有的 dist 掩盖，CI 在 typecheck 阶段断。
+  - 体积：browser 7646 → 8239 B，新增入口 `browser/precollect`（504 B）与 `web/loader`（131 B），见 S-05 第六次显式上调。
 - [x] **L-06 导入即有副作用**（对行）
   - 位置：`packages/core/src/index.ts:62`（导入即创建默认实例，两个 sender 和 `online` 监听在 init 前就挂上）；十个包的 `package.json` 都没有 `sideEffects`。
   - 修复：默认实例延迟到首次调用创建；十包声明 `"sideEffects": false`。
@@ -724,6 +734,7 @@ describe('P7 协议契约', () => {
   - 第四次显式上调（批 2 第 2 组）：core 23120 → 24672（实测 24178 B）、browser 7312 → 7376（实测 7228 B，含 C-24 的 +49 B）、web 1344 → 1360（实测 1286 B），均按 `computeLimit` 计算。browser 与 web 的门禁当时是绿的，但余量（84 B / 58 B）低于规则设计的噪声范围，一并回调。同一遍核对里 `web-performance` 也对齐了规则：9840 → 9872（实测 9673 B 没变；批 1 第 5 组时实测涨了 41 B、限值没动，余量 167 B 低于规则余量 193 B）。12 个入口的限值现在都等于 `computeLimit` 对当前实测的输出。
   - core 这次涨 1522 B，查清了构成：用 HEAD 版本的实际构建逐段比对，变动都在本次改动的文件里（client / batchSender / transportData / behavior / external / index），其余段不变。**构建产物不剥离注释**——`dist/index.mjs` 里能直接搜到源码的文档注释；把当前产物里的注释去掉再压，core 是 24178 → 16376 B，注释占 32%（7802 B）。这次新增的是公共 API `flush` 的文档注释，加上把发送结果贯通四层的代码；两者各占多少没有单独量（要再构建一次 HEAD 版本），按改动行各自压缩量估算，注释约占四分之三。中途把增长归因给「`async` 被降级成生成器」，把新写的 `async` 改成 Promise 链后体积没变——target 是 es2020，`async` 原生输出，那次是误判。
   - 第五次显式上调（批 2 第 2 组，L-07）：browser 7376 → 7808（实测 7646 B）、web-performance 9872 → 10576（实测 10363 B）、web 1360 → 1472（实测 1406 B）、core 24672 → 24848（实测 24358 B），均按 `computeLimit` 计算。browser / web / web-performance 超限；core 的门禁是绿的，但余量 314 B 低于规则余量 487 B，一并重定。增长对应 destroy / 重新 init 的代码：browser 的「事件到来时取当前绑定 client」与行为会话态复位、web-performance 的生命周期登记、`destroy` 与独立形态代理的换绑、web 的 `destroy`、core 两个通道的离场监听摘除。这次没有像第四次那样逐段比对（要再构建一次 HEAD 版本），按改动文件归属。
+  - 第六次显式上调（批 2 第 3 组，L-05）：browser 7808 → 8416（实测 8239 B）；新增两个入口 `browser/precollect`（实测 504 B，限值 576）、`web/loader`（实测 131 B，限值 208），均按 `computeLimit` 计算。browser 涨的 593 B 是预采集的回放：error 事件分流的复用、队列的封存与回放、三条错误通道认回放信封并覆盖时间戳。预采集模块本身没有进主入口——只有键名常量被引用，函数被摇掉了。两个新入口的体积大头是注释（预采集模块零依赖，逻辑只有几十行）。
   - 待看的死代码（L-07 核对时发现，未动，归上面的瘦身后续）：`packages/utils/src/interceptor.ts` 的 `replaceTrackable` / `restoreMethod` / `isMethodReplaced` 全仓没有调用方；`packages/utils/README.md` 还写着 `setFlag` / `getFlag`，这两个函数已经不存在。
   - 未做（独立决定，会改变全部包的度量基准）：产物剥离注释。量纲是「用户下载的字节」，注释不该计入；怎么剥（构建期压空白 / 后处理 / 是否顺带压缩标识符）有取舍，产物的可读性会受影响。做的话 12 个入口的限值要整体重定，单独成一个提交。
 - [ ] **S-06 LICENSE 文件缺失**（对行）
@@ -735,7 +746,7 @@ describe('P7 协议契约', () => {
 | 批次                | 条数 | 完成 |
 | ------------------- | ---- | ---- |
 | 批 1 正确性         | 24   | 24   |
-| 批 2 传输与生命周期 | 7    | 6    |
+| 批 2 传输与生命周期 | 7    | 7    |
 | 批 3 口径           | 7    | 0    |
 | 批 4 诊断力         | 9    | 0    |
 | 服务端与门禁最小集  | 6    | 1    |

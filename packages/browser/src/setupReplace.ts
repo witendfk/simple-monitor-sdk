@@ -25,6 +25,7 @@ import {
   domReplace,
   historyReplace,
   resetRouteBaseline,
+  replayPrecollected,
 } from './replace'
 import {
   handleError,
@@ -62,14 +63,17 @@ export function setupReplace(client: MonitorClient): void {
   // 2. 原生 API 采集器：每个页面只装一次；已经装过就只复位路由基线
   if (installed) {
     resetRouteBaseline()
-    return
+  } else {
+    installed = true
+    listenError()
+    listenUnhandledRejection()
+    xhrReplace()
+    fetchReplace()
+    consoleReplace()
+    domReplace()
+    historyReplace()
   }
-  installed = true
-  listenError()
-  listenUnhandledRejection()
-  xhrReplace()
-  fetchReplace()
-  consoleReplace()
-  domReplace()
-  historyReplace()
+  // 3. 预采集的错误（L-05）：采集器已就位，此刻封存队列并回放——晚于这一步的错误走正式通道。
+  //    校验失败根本走不到这里（init 在装配前返回 false），队列原样留给下一次成功的 init
+  replayPrecollected(client)
 }

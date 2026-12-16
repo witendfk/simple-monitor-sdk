@@ -1,7 +1,7 @@
 {
   "name": "@simple-monitor/web",
   "version": "0.1.0",
-  "description": "Simple Monitor SDK for Web — 主入口（推荐）：一行 init 全量自动采集 + 手动 API + Vue/React 子路径",
+  "description": "Simple Monitor SDK for Web — 主入口（推荐）：一行 init 全量自动采集 + 手动 API + Vue/React 子路径 + loader 预采集子路径",
   "main": "./dist/index.js",
   "module": "./dist/index.mjs",
   "types": "./dist/index.d.mts",
@@ -10,6 +10,11 @@
       "types": "./dist/index.d.mts",
       "import": "./dist/index.mjs",
       "require": "./dist/index.js"
+    },
+    "./loader": {
+      "types": "./dist/loader.d.mts",
+      "import": "./dist/loader.mjs",
+      "require": "./dist/loader.js"
     },
     "./react": {
       "types": "./dist/react.d.mts",

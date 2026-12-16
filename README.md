@@ -63,6 +63,7 @@ new WebVitals({
 | 只性能 | `@simple-monitor/web-performance` | 独立引擎，`reportCallback` 自己接 |
 | 只错误采集 | `@simple-monitor/browser` | 浏览器 8 采集器 |
 | 只框架错误 | `@simple-monitor/vue` / `@simple-monitor/react` | 配合 core |
+| SDK 异步加载 | `@simple-monitor/web` 的 `web/loader` 子路径 | 先 `precollect()` 接住 init 之前的错误 |
 
 > 门面 `web` = 方便（全量一个 init）；单独子包 = 按需（体积小、自己编排）。详见各 `packages/*/README.md`。
 
@@ -80,6 +81,21 @@ app.use(MonitorVue)
   <App />
 </ErrorBoundary>
 ```
+
+### 异步加载：先接住 init 之前的错误
+
+脚本异步加载 / 懒加载时，`init()` 之前的错误没人接。在入口最前面调一次 `precollect()`——单独入口，不拉 SDK 主体：
+
+```ts
+import { precollect } from '@simple-monitor/web/loader'
+
+precollect() // 只挂 error / unhandledrejection，不上报
+
+// …SDK 加载之后
+init({ dsn, apikey }) // 这段时间的错误按发生时刻补报
+```
+
+详见 [`packages/web/README.md`](./packages/web/README.md)。
 
 ## 采集的能力
 
