@@ -30,17 +30,22 @@
 
 ## 2. 范围
 
-**做**：SDK 十个包，加上验证 SDK 数据所需的服务端与门禁最小集（§6）。
+**做**：SDK 十个包，加上小程序两包（§5.6）与验证 SDK 数据所需的服务端与门禁最小集（§6）。
 
-**不做**（2026-12-15 定）：
+**不做**（2026-12-15 定，2026-12-17 增补）：
 
-| 不做                                                             | 理由                                                                                                    |
-| ---------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
-| span 级 APM tracing                                              | 是一整个产品面。现有 `traceparent` 注入已满足「和后端链路对齐」；SPA 每个视图的导航耗时不需要 Span 模型 |
-| session replay                                                   | 协议占位保留。体积和隐私面都大，只有做成独立懒加载包才有意义                                            |
-| profiling                                                        | 只有 Chromium 支持，还要 `Document-Policy` 响应头，SDK 单方面做不了                                     |
-| frustration signals、用户反馈组件、logs 与 metrics API、远程配置 | 要么是产品功能，要么需要服务端配合                                                                      |
-| 小程序（ADR-10）                                                 | 属于新平台，不是 SDK 质量；提案保留                                                                     |
+| 不做                                                             | 理由                                                                                                       |
+| ---------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
+| span 级 APM tracing                                              | 是一整个产品面。现有 `traceparent` 注入已满足「和后端链路对齐」；SPA 每个视图的导航耗时不需要 Span 模型    |
+| session replay                                                   | 协议占位保留。体积和隐私面都大，只有做成独立懒加载包才有意义                                               |
+| profiling                                                        | 只有 Chromium 支持，还要 `Document-Policy` 响应头，SDK 单方面做不了                                        |
+| frustration signals、用户反馈组件、logs 与 metrics API、远程配置 | 要么是产品功能，要么需要服务端配合                                                                         |
+| Do Not Track                                                     | 主流 SDK 不默认遵循；同意机制已有 consent 门控                                                             |
+| CSP 违规事件                                                     | 被拦的资源已有资源错误事件覆盖；CSP 的集中上报是服务端 `report-uri` 的事                                   |
+| Scope 隔离（`withScope` 一类）                                   | 浏览器没有受控的异步上下文，只对回调内的同步代码成立；`setContext` / `setTag` 加事件级 hint 已覆盖主要场景 |
+| 支付宝 / 抖音等小程序、Taro                                      | ADR-10 明确不做；wx 包留运行时适配层，真有需求时加适配器                                                   |
+
+小程序（ADR-10）原在这张表里，2026-12-17 改为做（§5.6）；同日立项的对外能力见 §5.5。
 
 **砍掉看板的连带**：
 
@@ -415,7 +420,7 @@ describe('P7 协议契约', () => {
 
 ## 5. 清单
 
-四批按工程依赖排序：批 1 不做，后面每个新能力都建在会重复上报、会丢数据的底座上。批 2 的预收集队列和生命周期是「不丢」的最后两块。批 3 的协议改动一次做完。批 4 全是新能力，依赖前面的底座。
+四批按工程依赖排序：批 1 不做，后面每个新能力都建在会重复上报、会丢数据的底座上。批 2 的预收集队列和生命周期是「不丢」的最后两块。批 3 的协议改动一次做完。批 4 全是新能力，依赖前面的底座。批 5（对外能力）与批 6（小程序）是 2026-12-17 立项的，执行顺序是批 4 → 批 5 → 批 6 → §6；批 6 依赖批 5 第一组的传输适配。
 
 ### 5.1 批 1：正确性
 
@@ -750,6 +755,92 @@ describe('P7 协议契约', () => {
   - 修复：`CaptureHint` 加 `extra`、`tags`、`fingerprint`；新增 `client.addBreadcrumb()` 并从门面转出。
   - 验收（P3）：`client.captureException(err, { extra: { orderId: 1 }, tags: { plan: 'pro' } })` 的对应字段出现在信封里；`addBreadcrumb` 的条目出现在下一个错误事件的 `breadcrumbs`。
 
+### 5.5 批 5：对外能力
+
+业界成熟的浏览器监控 SDK 的公开 API 面里有、这里没有的能力（2026-12-17 对照源码核过；「对行」是读码确认没有，「待确认」是结构上成立、触发条件没有实证）。按工程依赖排：E-01 / E-02 是传输层，小程序（§5.6）与 Web Worker（E-09）都依赖它。哪些补、哪些不补按五条不变量判定，不做的及理由在 §2。
+
+- [ ] **E-01 可注入的传输适配**（对行）
+  - 位置：`packages/core/src/batchSender.ts`（直接调全局 `fetch`、`navigator.sendBeacon`、`CompressionStream`）、`packages/core/src/idbCache.ts`（直接用 `indexedDB`）、`packages/core/src/lifecycle.ts`（直接监听 `window`）；`MonitorClient` 没有注入口。ARCHITECTURE §2.1 写的「transport/storage 皆可替换」目前只在 `BatchSender` 的构造参数里成立，业务侧到不了。
+  - 修复：定义运行时适配接口（发请求、离场发送、存储、离场 / 恢复信号），`init` 可注入；缺省是现在的浏览器实现。
+  - 验收（P2）：注入一个记录调用的适配，信封经它发出、不再调全局 `fetch`；不注入时现有传输用例全部不变；注入的适配抛错不逃逸。
+- [ ] **E-02 自定义请求头与请求选项**（对行）
+  - 位置：`packages/core/src/batchSender.ts`（请求头只有 `Content-Type`）；信封级钩子 `configReportUrl` 只能改地址。
+  - 修复：`transportOptions`——静态请求头、每次发送前求值的请求头函数、`withCredentials`。
+  - 验收（P3）：配置 `headers: { 'x-tenant': 'a' }` 后 fetch 桩收到该请求头；函数形态每次发送时求值；beacon 通道带不了请求头，文档写明。
+- [ ] **E-03 全局附加上下文 `setContext`**（对行；与 D-09 同组做，协议改的是同一处）
+  - 位置：`packages/core/src/client.ts`（只有 `setUser` / `setTag`）。
+  - 修复：`setContext(name, obj)` / `clearContext()`，随信封 `context.extra` 上报（值级脱敏、体积上限；字段名先写进 SPEC）。
+  - 验收（P3 + P7）：`setContext('checkout', { step: 2 })` 后两类信封的 `context.extra.checkout` 等于 `{ step: 2 }`；`clearContext` 后不带；含手机号的值被遮蔽；服务端 `normalizeEnvelope` 保留。
+- [ ] **E-04 帧的业务代码标记与帧改写**（对行）
+  - 位置：`packages/core/src/envelope.ts`（`toStackFrames`）；服务端 `computeFingerprint` 取首帧，不看它是不是业务代码。
+  - 修复：`stackFrames[].inApp`（按 `inAppInclude` / `inAppExclude` 判定，缺省排除 `node_modules`、浏览器扩展、SDK 自身）；`rewriteFrames` 入参（按规则改写帧 URL，配合 SourceMap 匹配）。
+  - 验收（P1 + P7）：`node_modules` 里的一帧 `inApp: false`、业务帧 `true`；自定义规则覆盖缺省；改写规则命中后帧 URL 是改写后的值；schema 解析后保留。服务端指纹改取第一个 `inApp` 帧，放进 §6 跟进。
+- [ ] **E-05 会话空闲超时可配**（对行）
+  - 位置：`packages/core/src/session.ts`（会话 id 存 sessionStorage、没有过期：会话就是标签页的生命周期）。
+  - 修复：`sessionIdleTimeout`（缺省 30 分钟，`0` 关闭）。取 sessionId 时更新活动时刻，超过阈值换新 id；trackerId 不变。
+  - 验收（P2）：假时钟下 29 分钟不发事件、再发仍是同一个会话；31 分钟后换新；`0` 时永不换；存储不可用时的内存会话同样生效。
+  - 连带：会话级采样（H-04）按 sessionId 分桶，换会话后重新分桶——写一条用例锁住「同一会话内判定不变」。
+- [ ] **E-06 自定义性能标记**（对行；新能力）
+  - 问题：业务自己的 `performance.mark` / `measure` 不会上报，只有代码测速 `time()`。
+  - 修复：`customMarks: { prefix }` 开关——带该前缀的 `measure` 作为 perf 指标行上报（名称去掉前缀）；未开启时不注册任何监听。
+  - 验收（P5）：开启后 `performance.measure('app:hydrate', …)` 产出一行 `custom-hydrate` 的 perf 指标；不带前缀的不报；未开启不报；同一条 measure 只报一次。
+- [ ] **E-07 `console.error` 可选转为错误事件**（对行；新能力）
+  - 位置：`packages/browser/src/handleEvents.ts`（console 只进面包屑）。
+  - 修复：`captureConsoleErrors`（缺省关）。开启后 `console.error` 产一条 `LOG_ERROR`，`mechanism: 'console'`，走手动日志同一个去重键口径（防刷屏）。
+  - 验收（P4，独占文件）：开启后 `console.error('boom')` 发一条 `LOG_ERROR`；`silentConsole` 时仍不报；缺省不报；刷屏 100 次不超过去重阈值。
+- [ ] **E-08 `dsn` 格式校验**（对行）
+  - 位置：`packages/core/src/transportData.ts`（`bindOptions` 只校验是不是字符串）。
+  - 修复：`init` 时用 `new URL(dsn, location.href)` 校验；不合法记错误日志并返回 `false`，不装载采集器。接受绝对 http(s) 地址与根相对路径。
+  - 验收（P3）：`'not a url'`、`'http://'` 返回 `false` 且不发任何请求；`'/report'`、`'https://x.com/report'` 照常。
+- [ ] **E-09 Web Worker 内的错误**（待确认；依赖 E-01）
+  - 问题：Worker 全局作用域没有 `window` / `document`，现有的错误捕获、传输、离场监听都挂不上。
+  - 做法：先做可行性探针——`error` / `unhandledrejection` 事件、`fetch`、IndexedDB 在 Worker 里的可用性，没有 `sendBeacon` 和 `pagehide` 时离场靠什么触发。可行再做独立入口；不可行就把边界写进 README。
+- [ ] **E-10 页面崩溃检测**（待确认）
+  - 问题：渲染进程崩溃后页面直接消失，SDK 来不及上报，下一次加载也不知道上次是崩溃。
+  - 做法：先做可行性探针——bfcache 恢复、被浏览器丢弃的后台标签页会不会误报。可行再做（崩溃后的下一次加载补报一条 `mechanism: 'crash'`）；误报压不住就不做，把结论记在这里。
+- [ ] **E-11 微前端下的归属**（待确认）
+  - 问题：页面级采集每页只装一次、同一时刻一页一 client。子应用各自 `init` 时后者被忽略，事件全部记在先 `init` 的那个项目下；子应用沙箱里的全局错误到不到得了真实 `window` 没有实证。
+  - 做法：先在主流微前端框架里实测（全局错误能否捕获、路由事件是否可见）。能捕获就只补「多项目归属」的文档说明；捕获不到再做按路由归属的多实例。
+
+### 5.6 批 6：小程序
+
+ADR-10 两步走：`packages/wx` 原生微信包打底，`packages/uniapp` 适配层叠加（只服务小程序编译目标）。2026-12-17 立项，依赖 E-01——`wx.request` 没有流式压缩，小程序里没有 `fetch`、`sendBeacon`，离场靠 `App.onHide`。
+
+仓库里没有过小程序实现：`packages/wx-miniprogram` 是一个 8 行的占位包，2026-06-22 的提交 `192e4d8` 连同配置删除。core 里留着的是骨架——`isWxMiniEnv`、`getCurrentRoute`、`TransportData.wxPost`（发旧的逐条格式，服务端只收 v1 信封，接不通）、`configReportWxRequest`、`WxSilentEventTypes`。协议只加一个可选字段（PV 的 `scene`），服务端不用动。
+
+验证深度如实声明：CI 无真机，用模拟 wx API 的单测加协议契约测试，真机冒烟由用户来做。下面的条目是新能力；里面的 wx API 形态是按对官方文档的了解写的，动手前逐项对照官方文档核对。
+
+- [ ] **W-01 包骨架与运行时适配**（新能力）
+  - 内容：`packages/wx`（`@simple-monitor/wx`）；运行时适配层实现 E-01 的接口（`wx.request` 批量、`wx.setStorageSync` 缓存、`App.onHide` / `onShow` 当离场 / 恢复）；`init(options)` 包装 `App()`，拿不到 `App` 时返回 `false`。
+  - 验收（P2，模拟 wx API）：`init` 后发一条错误，`wx.request` 桩收到 v1 信封且过 `TransportEnvelopeSchema`；`onHide` 触发后缓冲立即发出；缓存重放确认 2xx 才删。
+- [ ] **W-02 错误捕获**（新能力）
+  - 内容：`App.onError`、`wx.onUnhandledRejection`、`App.onPageNotFound`、页面与组件的 `onError`；`silentWxOnError` 等既有开关生效；`mechanism` 取值 `appOnError` / `onunhandledrejection` / `pageNotFound`。
+  - 验收（P2）：四种来源各产一条 error 事件，`mechanism` 与 `handled: false` 正确；保留宿主原有的 `onError` 回调；页面栈里有页面时 `url` 是当前页面路径。
+- [ ] **W-03 HTTP 监控**（新能力）
+  - 内容：覆写 `wx.request`；`statusCode >= 400` 或失败进 `error.http`，成功进 `kind api`；`filterXhrUrlRegExp`、超时判定沿用 web 的口径。
+  - 验收（P2）：500 产一条 `HTTP_ERROR` 且 `mechanism: 'http'`；200 产一条 api 事件（受 `apiSampleRate`）；SDK 自身的上报地址被跳过；业务的 `success` / `fail` / `complete` 回调照常执行。
+- [ ] **W-04 PV 与来源归因**（新能力）
+  - 内容：启动与页面 `onShow` 产 `page_view`；`wx.getLaunchOptionsSync()` 的 `path` / `query` / `scene` / `referrerInfo.appId` 作为归因，`scene` 是协议加性字段（先写进 SPEC）。
+  - 验收（P3 + P7）：冷启动产一条 PV，`url` 是 `pages/index/index`，带 `scene: 1001`；页面切换各产一条；同页面重复 `onShow` 去重；schema 解析后 `scene` 保留。
+- [ ] **W-05 停留与曝光**（新能力）
+  - 内容：页面 `onShow` / `onHide` 的可见时长进 `page_dwell`（后台时间不计）；`wx.createIntersectionObserver` 曝光，选择器与停留阈值沿用 web 的 `data-expose` 约定。
+  - 验收（P6）：`onShow` → 假时钟 5 秒 → `onHide` 产一条 `activeMs: 5000`；切后台的时间不计；相交 600ms 产一条 `expose`，未到阈值不产；同一选择器每个页面只产一条。
+- [ ] **W-06 埋点**（新能力）
+  - 内容：`track()` / `time()` 原样可用（走 core）；声明式埋点用组件 `behavior` 包装器，不往宿主的 WXML / dataset 写标记。
+  - 验收（P6）：`track('pay', { amount: 1 })` 产一条 `behaviorType: 'track'`；LIMITS 与 web 一致（name / props 键数 / 序列化体积）。
+- [ ] **W-07 性能**（新能力）
+  - 内容：`wx.getPerformance()` 的 `appLaunch` / `firstRender` / `route` 映射成 perf 指标行；不支持时静默跳过，不造假数。
+  - 验收（P5）：模拟 `getPerformance` 返回三条 entry，产三行 perf 指标；基础库不支持时不产任何 perf 事件、不抛错。
+- [ ] **W-08 隐私与口径对齐**（新能力）
+  - 内容：web 侧已落地的出口脱敏、丢弃账本、采样率上报、行为预算在 wx 通道同样生效（都在 core，这里是接线核对）。
+  - 验收（P7）：wx 信封的 `context.sampleRates` / `dropped` 与 web 同形；`page_view` 的 `query` 里的凭证被遮蔽。
+- [ ] **W-09 uniapp 适配层**（新能力；依赖 W-01 至 W-08）
+  - 内容：`packages/uniapp`——Vue 插件（`app.use`）接 `app.config.errorHandler` 与 `onUnhandledRejection`，页面级 mixin 取 `onShow` / `onHide`；运行时层复用 wx 包。
+  - 验收（P6）：用 Vue 的 `createApp` 加插件，`errorHandler` 捕到的错误上报为 `mechanism: 'vue'`；mixin 的 `onShow` / `onHide` 产 PV 与停留；不重复上报。
+- [ ] **W-10 收尾**（对行）
+  - 内容：下线 `TransportData.wxPost` 与 `configReportWxRequest`（发旧格式，接不通）；`isWxMiniEnv` 分支改走信封通道；接入文档写 `request` 合法域名与基础库门槛；体积门禁补两个入口。
+  - 验收：全仓没有把旧逐条格式发出去的路径；`pnpm size` 覆盖 `wx` 与 `uniapp` 入口；README 的接入示例在模拟环境里跑通。
+
 ## 6. 服务端与门禁最小集
 
 只保留验证 SDK 数据所需的几项。
@@ -797,12 +888,14 @@ describe('P7 协议契约', () => {
 
 ## 7. 进度
 
-| 批次                | 条数 | 完成 |
-| ------------------- | ---- | ---- |
-| 批 1 正确性         | 26   | 26   |
-| 批 2 传输与生命周期 | 7    | 7    |
-| 批 3 口径           | 7    | 7    |
-| 批 4 诊断力         | 9    | 0    |
-| 服务端与门禁最小集  | 6    | 1    |
+| 批次                              | 条数 | 完成 |
+| --------------------------------- | ---- | ---- |
+| 批 1 正确性                       | 26   | 26   |
+| 批 2 传输与生命周期               | 7    | 7    |
+| 批 3 口径                         | 7    | 7    |
+| 批 4 诊断力                       | 9    | 0    |
+| 服务端与门禁最小集                | 6    | 1    |
+| 批 5 对外能力                     | 11   | 0    |
+| 批 6 小程序                       | 10   | 0    |
 
 C-26 做于批 3 第 2 组，记在批 1。

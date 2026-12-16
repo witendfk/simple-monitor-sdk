@@ -56,6 +56,7 @@
 | **FPS 采样**                       | 页面帧率监控                                                                                                     | ✅                          |
 | **SPA 支持**                       | 路由级 viewId 贯穿，性能与错误信封可关联路由页                                                                   | ✅                          |
 | **软导航 vitals / Element Timing** | bfcache/软导航指标重算；Element Timing API                                                                       | ✂️ 裁剪线（时间不够按序砍） |
+| **自定义性能标记**                 | 带指定前缀的 performance.measure 作为 perf 指标行上报                                                            | 🚧 清单 E-06                 |
 
 ### 3.2 异常监控
 
@@ -73,6 +74,9 @@
 | **错误来源**             | 每条错误带 mechanism（manual / onerror / onunhandledrejection / resource / http / vue / react）与 handled（手动上报 true，全局处理器与框架处理器 false） | ✅（2026-12-17）                 |
 | **错误分组与发版回归** | 服务端按 fingerprint 聚合 count/firstSeen/lastSeen、记录 releases；按 release 过滤与 isNewInRelease 徽标尚未在查询 API 生效 | ✅ 分组；🚧 M8 发版过滤与徽标 |
 | **SourceMap 符号化**   | 构建后 CLI 上传（release+URL 精确/后缀匹配），错误堆栈还原为源码位置                                                        | ✅ ⚠️ 工件内存态、重启丢失（M7.5 P1 收口） |
+| **帧的业务代码标记与改写** | 堆栈帧带 inApp 标记（缺省排除 node_modules / 浏览器扩展 / SDK 自身），rewriteFrames 改写帧 URL 配合 SourceMap               | 🚧 清单 E-04                   |
+| **console.error 转事件** | captureConsoleErrors 开关，缺省关                                                                                           | 🚧 清单 E-07                   |
+| **崩溃检测 / Web Worker / 微前端** | 先做可行性探针再定                                                                                                          | 🚧 清单 E-09 至 E-11           |
 | **手动上报 API**       | captureException / captureMessage                                                                                           | 🚧（M8 前小切片）             |
 | **错误过滤标准项**     | ignoreErrors / allowUrls / denyUrls                                                                                         | 🚧（M8 前小切片）             |
 
@@ -121,6 +125,7 @@
 | **自定义日志** | log() 分级日志上报                                 | ✅                           |
 | **自定义事件** | track(name, props)                                 | ✅                           |
 | **自定义测速** | time(name)，duration 非有限数/负数/超 24h 静默丢弃 | ✅                           |
+| **附加上下文** | setContext(name, obj) / clearContext，随信封上报（值级脱敏） | 🚧 清单 E-03                  |
 | **用户与标签** | setUser / setTag 全局属性自动附加                  | 🚧（M8 前小切片）            |
 
 ### 3.7 行为埋点
@@ -133,6 +138,7 @@
 | **声明式埋点**    | data-track（点击 + form submit capture 委托）/ data-expose（曝光）                                                                                      | ✅                                                 |
 | **曝光有效性**    | IntersectionObserver + 停留 ≥500ms + 同 selector 1s 节流 + 每 view 去重                                                                                 | ✅                                                 |
 | **按域采样**      | 错误 100% 不采样；行为 trackSampleRate / 成功请求 apiSampleRate 独立配置，按会话决定（整段采或不采）；生效采样率随信封上报（§3.8）                      | ✅                                                 |
+| **会话空闲超时**  | sessionIdleTimeout，缺省 30 分钟；会话不再等于标签页生命周期                                                                                            | 🚧 清单 E-05                                        |
 | **防风暴 LIMITS** | name ≤128 / props ≤2KB 且键数 ≤32；单会话行为采集预算 500 条（仅计行为事件），到限丢新事件（计入丢弃账本）；待发送缓冲超限丢最旧（计入丢弃账本）；成功 API 不占行为预算，只受独立采样与发送缓冲上限约束 | ✅（2026-10-10 对齐声明式入口与预算口径）          |
 | **旧端兼容**      | 行为/api 固定独立信封组，旧服务端 4xx 只丢行为组，错误/性能主通道不受影响                                                                               | ✅                                                 |
 | **埋点分析**      | 事件浏览器 / 漏斗（windowFunnel）/ N 日留存（retention，按 trackerId）                                                                                  | 🚧 M9                                              |
@@ -152,6 +158,9 @@
 | **预采集**         | 异步加载 / 懒加载时 init 之前的错误由 loader 先接住，init 时按发生时刻回放；队列上限 100 条（超出计入丢弃账本）                          | ✅（2026-12-16）                                               |
 | **采样率**         | sampleRate 采集层过滤（省流量也省内存）；生效的三个采样率随每个信封上报（`context.sampleRates`），传 NaN / Infinity 视为非法值、忽略并报错 | ✅                                                             |
 | **丢弃账本**             | 事件产生但没有发出的按「事件类别 × 原因」计数，随下一个信封的 `context.dropped` 上报：去重 / 采样 / 过滤 / consent / 行为预算 / 缓冲溢出 / 离线缓存淘汰与过期 / 服务端拒收 / 序列化失败 | ✅（2026-12-17）                 |
+| **传输适配**       | init 可注入运行时适配（请求 / 离场发送 / 存储 / 生命周期信号），缺省是浏览器实现；小程序与 Web Worker 的前置                             | 🚧 清单 E-01                                                    |
+| **请求选项**       | 自定义请求头（静态或每次发送前求值）与 withCredentials                                                                                   | 🚧 清单 E-02                                                    |
+| **dsn 校验**       | init 时校验上报地址，不合法不启动                                                                                                        | 🚧 清单 E-08                                                    |
 | **Image 兜底通道** | 图片请求上报                                                                                                                             | ✂️ 放弃（204 对 Image 只触发 onerror，送达不可确认引入假成功） |
 
 ### 3.9 隐私与合规
@@ -184,6 +193,8 @@
 | **uniapp 适配层**   | Vue 插件 + 页面级 mixin + 框架错误钩子；运行时层复用 wx 包；仅小程序编译目标             | 同上                  | 🚧 M12 |
 
 **工程边界**：CI 无真机 e2e（验证 = 模拟 wx API 单测 + 契约测试两端跑 + 人工真机冒烟）；上报域名需在小程序后台配置 request 合法域名；基础库门槛 IntersectionObserver ≥2.7 / getPerformance ≥2.11。
+
+2026-12-17 立项，执行见 [SDK-BEST-PRACTICE §5.6](./tasks/SDK-BEST-PRACTICE.md)；对外能力的增补见同文 §5.5。
 
 ## 4. 核心功能需求 — 服务端平台域
 
