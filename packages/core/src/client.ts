@@ -7,8 +7,8 @@
  * 生命周期：
  *  - init(options)：校验必填项 → 绑定配置 → 绑定离场监听。返回 false 表示校验失败未启动。
  *  - flush(timeout)：立即发出两个通道的缓冲，返回是否都被服务端确认。
- *  - destroy()：停止上报（disabled）+ 清空总线/面包屑/开关。原生补丁的还原由
- *    instrumentation 层（browser）持有 original 引用自行负责（见 browser/replace.ts）。
+ *  - destroy()：停止上报（disabled）+ 清空总线/面包屑/开关 + 摘掉离场监听。已销毁的实例不能
+ *    重新 init；同页重来是 instrumentation 层（browser）换绑新实例，见 browser 的 destroy()。
  */
 
 import type { InitOptions, MonitorUser, ReportDataType, LogTypes } from '@simple-monitor/types'
@@ -247,8 +247,8 @@ export class MonitorClient {
   }
 
   /**
-   * 停止客户端：停止上报、清空总线注册、清空面包屑与开关。
-   * 原生 API 补丁还原见 browser instrumentation。
+   * 停止客户端：停止上报、清空总线注册、清空面包屑与开关，摘掉离场监听。
+   * 原生包装不还原，解绑见 browser 的 destroy()。
    */
   destroy(): void {
     if (this.destroyed) return

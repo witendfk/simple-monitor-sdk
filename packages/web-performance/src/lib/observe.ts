@@ -1,4 +1,5 @@
 import type { PerformanceEntryHandler } from '../types'
+import { onDispose } from './lifecycle'
 
 /**
  * PerformanceObserver 封装：
@@ -6,6 +7,7 @@ import type { PerformanceEntryHandler } from '../types'
  *  - buffered:true 捕获脚本加载前已产生的条目
  *  - 单条目处理异常就地隔离（监控不伤宿主：坏条目不允许以 uncaught error
  *    形式打进宿主页面——事件总线有 nativeTryCatch，PO 回调是同一条纪律的入口）
+ *  - 登记到当前引擎实例：destroy 时断开，之后条目不再进入回调
  */
 const observe = (
   type: string,
@@ -25,6 +27,7 @@ const observe = (
     po.observe({ buffered: true, ...options, type } as PerformanceObserverInit & {
       durationThreshold?: number
     })
+    onDispose(() => po.disconnect())
     return po
   }
 }

@@ -1,17 +1,20 @@
 /**
  * 采集编排（setupReplace）
  *
- * 把「采集器绑定（replace.ts）」和「处理器订阅（handleEvents.ts）」装配到指定 client。
- * 顺序固定：先订阅（注册回调），再装采集器（addEventListener / replaceOld），
- * 否则先触发的事件没有回调可分发。
+ * 把 client 绑定到页面 instrumentation，分两层：
+ *  - 每个 client 一次（每调一次绑一次）：设备信息、视图标识、行为域、处理器订阅。
+ *    顺序固定：先订阅（注册回调），再谈采集——否则先触发的事件没有回调可分发。
+ *  - 每个页面一次：原生 API 的包装与监听。装的时候不认识任何 client，事件到来时取
+ *    「当前绑定的 client」（currentClient）——所以同一个页面可以先后绑定不同的 client。
  *
- * 幂等：装载次数由 browser/init 的 client.initialized 守卫控制——
- * 同一 client 只会走到这里一次（修复旧版「重复 init 双份监听器」问题）。
+ * 处理器订阅用固定 id，重复调用幂等（ADR-1 / 总纲 §3.3）；init 的幂等由 browser/init 的
+ * 「已绑定」判断保证。
  */
 
 import type { MonitorClient } from '@simple-monitor/core'
 import { collectDeviceInfo } from './deviceInfo'
 import { setupBehaviors } from './behaviors'
+import { setInstrumentedClient } from './currentClient'
 import { currentViewId } from './viewId'
 import {
   listenError,
@@ -21,6 +24,7 @@ import {
   consoleReplace,
   domReplace,
   historyReplace,
+  resetRouteBaseline,
 } from './replace'
 import {
   handleError,
@@ -32,10 +36,14 @@ import {
   handleHistoryEvent,
 } from './handleEvents'
 
+/** 原生包装与监听是否已经装过（每个页面一次；destroy 不卸载，解绑后它们直通） */
+let installed = false
+
 /**
- * 为 client 安装全部浏览器采集器。
+ * 把 client 绑定到页面 instrumentation（当前绑定的 client 换成它）。
  */
 export function setupReplace(client: MonitorClient): void {
+  setInstrumentedClient(client)
   // 0. 采集设备信息（一次性写入 transport，上报信封复用）；初始化路由视图标识
   client.transport.deviceInfo = collectDeviceInfo()
   client.viewId = currentViewId()
@@ -51,12 +59,17 @@ export function setupReplace(client: MonitorClient): void {
   handleDomEvent(client)
   handleHistoryEvent(client)
 
-  // 2. 再绑定原生 API 采集器
-  listenError(client)
-  listenUnhandledRejection(client)
-  xhrReplace(client)
-  fetchReplace(client)
-  consoleReplace(client)
-  domReplace(client)
-  historyReplace(client)
+  // 2. 原生 API 采集器：每个页面只装一次；已经装过就只复位路由基线
+  if (installed) {
+    resetRouteBaseline()
+    return
+  }
+  installed = true
+  listenError()
+  listenUnhandledRejection()
+  xhrReplace()
+  fetchReplace()
+  consoleReplace()
+  domReplace()
+  historyReplace()
 }

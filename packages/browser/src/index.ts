@@ -12,33 +12,27 @@ import { logger } from '@simple-monitor/utils'
 import { getDefaultMonitorClient } from '@simple-monitor/core'
 import type { MonitorClient } from '@simple-monitor/core'
 import { setupReplace } from './setupReplace'
+import { releaseBehaviors } from './behaviors'
+import { getInstrumentedClient, setInstrumentedClient } from './currentClient'
 
 export { setupReplace } from './setupReplace'
 
-/**
- * 页面级 instrumentation 单例（ADR-1 的边界说明）：
- *
- * 原生 API 只能被有效包装一次——原型上的包装函数闭包持有装载它的那个 client，
- * 第二次包装只会叠层不会换绑。因此 browser 包显式声明「一个页面一个 client」：
- *  - 首个成功 init 的 client 独占本页 instrumentation；
- *  - 重复 init 同一 client：幂等跳过（返回 true）；
- *  - 换 client 再 init：告警并忽略（返回 true，不影响已装的采集）。
- * 多实例监控（同页双 client）不支持——那是多实例类化的边界，如实声明而非静默错绑。
- destroy 后同页重建 client 同样不支持：原生补丁保留旧实例闭包引用（__monitor_wrapped
- 防重入），新实例的采集器不会装载且无告警——需要重置监控请刷新页面。真实多实例
- （iframe/微前端各持有独立 client）不受此限。
- */
-let instrumentedClient: MonitorClient | null = null
-
-/** 门面级防重入标记（保留：web 门面用它阻止 WebVitals 重复构造） */
+/** 防重入标记的键名（历史导出。web 门面自己声明同值常量；browser 的 init 幂等不依赖它） */
 const INIT_FLAG = '__Monitor__init__'
 export { INIT_FLAG }
 
 /**
- * 初始化浏览器端监控。
+ * 页面级 instrumentation 的生命周期：
  *
- * - init 失败（缺 dsn/apikey）返回 false 且不装载任何采集器（可修正配置后重试）。
- * - 成功后本页 instrumentation 绑定该 client；重复/换 client 调用见上方单例说明。
+ * 原生 API 的包装与监听每个页面只装一次，装的时候不认识任何 client；事件到来时取「当前绑定的
+ * client」。init 把 client 绑上去，destroy 解绑。所以：
+ *  - init 失败（缺 dsn/apikey）返回 false，不绑定、不装采集器（可修正配置后重试）；
+ *  - 重复 init 同一个 client：幂等（返回 true）；
+ *  - 已有绑定、换 client 再 init：告警并忽略（返回 true）——一个页面同一时刻只支持一个 client，
+ *    要换实例先 destroy；
+ *  - destroy 之后：包装直通（宿主行为不变、不采集），可以在同一个页面重新 init，
+ *    每个事件恰好进当前绑定的那一个实例。
+ * 多实例并存（同页双 client）不支持——那是多实例类化的边界，如实声明而非静默错绑。
  *
  * @param options dsn 与 apikey 必填
  * @param client 目标实例，缺省为默认全局 client
@@ -53,23 +47,33 @@ export function init(
     logger.warn('browser SDK 仅支持浏览器环境（未检测到 window），init 已跳过')
     return false
   }
-  if (instrumentedClient) {
-    if (instrumentedClient !== client) {
+  const bound = getInstrumentedClient()
+  if (bound) {
+    if (bound !== client) {
       logger.warn(
-        'browser 监控已绑定另一个 MonitorClient 实例（一个页面仅支持一个 client），本次 init 已忽略'
+        'browser 监控已绑定另一个 MonitorClient 实例（一个页面同一时刻只支持一个 client），本次 init 已忽略；要换实例请先 destroy()'
       )
     }
     return true
   }
   if (!client.init(options)) return false
-  instrumentedClient = client
   setupReplace(client)
   return true
 }
 
+/**
+ * 停止浏览器采集并解绑当前 client。之后可以在同一个页面重新 init。
+ * 原生包装保留、此后直通（不还原：包装叠层无法安全拆除，直通等价于「没有监控」）。
+ * 不销毁 client 本身——那归持有者管；门面的 destroy 会一并销毁。
+ */
+export function destroy(): void {
+  setInstrumentedClient(null)
+  releaseBehaviors()
+}
+
 /** 测试专用：解除页面 instrumentation 绑定（不还原原生补丁——jsdom 每文件独立环境） */
 export function __resetInstrumentationForTest(): void {
-  instrumentedClient = null
+  setInstrumentedClient(null)
 }
 
 /**

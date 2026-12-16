@@ -9,7 +9,7 @@
  * - C-21：业务用 AbortController 主动取消请求时 fetch 以 AbortError 拒绝，旧实现把它记成
  *   status=0 的请求失败并上报。现在面包屑里留一条 cancelled（Info 级），不上报。
  */
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterAll } from 'vitest'
 import { BreadCrumbTypes } from '@simple-monitor/types'
 import { MonitorClient } from '@simple-monitor/core'
 import {
@@ -29,7 +29,8 @@ describe('fetch 补丁：请求头与取消（独占一个文件）', () => {
   initBrowser(baseOptions, client)
   client.options.enableTraceId = true
   client.options.includeHttpUrlTraceIdRegExp = /api\.example\.com/
-  afterEach(() => __resetInstrumentationForTest())
+  // 解绑放在文件末尾：包装触发时找「当前绑定的 client」，每条用例后解绑的话后面就没有绑定了
+  afterAll(() => __resetInstrumentationForTest())
 
   beforeEach(() => {
     stubFetch.mockReset()

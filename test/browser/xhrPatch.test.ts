@@ -10,7 +10,7 @@
  * - 业务主动 abort() 不是失败：面包屑里留一条 cancelled（Info 级）供还原操作链，
  *   不上报为错误、不计入 API 成功明细。
  */
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach, afterAll } from 'vitest'
 import { EventTypes, ErrorTypes, BreadCrumbTypes } from '@simple-monitor/types'
 import { MonitorClient } from '@simple-monitor/core'
 import {
@@ -37,8 +37,11 @@ describe('XHR 补丁（独占一个文件）', () => {
     client.options.enableTraceId = false
   })
   afterEach(() => {
-    __resetInstrumentationForTest()
     globalThis.XMLHttpRequest = RealXHR
+  })
+  // 解绑放在文件末尾：包装触发时找「当前绑定的 client」，每条用例后解绑的话后面就没有绑定了
+  afterAll(() => {
+    __resetInstrumentationForTest()
   })
 
   it('C-15 同一个 XHR 实例连续两轮 open/send/完成：采集恰好 2 次（曾为 1 + 2）', () => {

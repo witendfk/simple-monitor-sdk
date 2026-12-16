@@ -46,7 +46,24 @@ app.use(MonitorVue)
 ## API
 
 ### `init(options: InitOptions = {}): boolean`
-门面入口，幂等（防重复初始化），返回是否启动成功。内部编排 browser init + web-performance（性能走 core transport，`eventType:performance` → trackDsn、不去重）。
+门面入口，幂等（防重复初始化），返回是否启动成功；已初始化过则告警并返回 `true`，要重来先 `destroy()`。内部编排 browser init + web-performance（性能走 core transport，`eventType:performance` → trackDsn、不去重）。
+
+### `destroy(): void`
+停止全部监控，之后可以重新 `init`（StrictMode 的双重调用、HMR、测试隔离、运行中换配置）：
+
+- 浏览器采集解绑：原生包装保留、此后直通（宿主行为不变，只是不采集）；
+- 性能引擎销毁：摘监听、取消定时器、断开 observer，不再上报；
+- 门面初始化的那个 client 销毁：缓冲丢弃、在途重试停止，之后不再有任何发送行为——离开前想保住缓冲，先 `await flush()`。
+
+没有初始化过（或 init 校验失败）时调用是 no-op。
+
+```ts
+import { init, destroy, flush } from '@simple-monitor/web'
+
+await flush() // 可选：把缓冲里的事件发出去
+destroy()
+init({ dsn: 'https://up.example.com/report', apikey: 'your-apikey', release: 'v2' }) // 同一页面重新开始，用的是新实例
+```
 
 ### `flush(timeout = 5000): Promise<boolean>`
 立即发出错误/性能与行为/API 两个通道的全部缓冲，不等 5 秒定时 / 10 条阈值——路由跳转前、单测断言前用。`true`：缓冲里的事件都已被服务端确认（拿到 2xx，或被发送前钩子主动取消；缓冲为空也是 `true`）。`false`：网络错误 / 5xx 重试耗尽（事件已进离线缓存，下次页面加载或网络恢复时重放）、4xx 拒绝、信封组装失败，或超过 `timeout` 还没发完。超时只是不再等，在途请求与后台重试照常进行。

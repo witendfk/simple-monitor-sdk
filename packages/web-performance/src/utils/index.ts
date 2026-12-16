@@ -1,3 +1,5 @@
+import { later, listen } from '../lib/lifecycle'
+
 export const roundByFour = (num: number, digits = 4): number => {
   try {
     return parseFloat(num.toFixed(digits))
@@ -11,21 +13,21 @@ export const convertToMB = (bytes: number): number | null => {
   return roundByFour(bytes / Math.pow(1024, 2))
 }
 
-/** 页面 load 完成后回调（已 complete 则 setTimeout，否则等 pageshow） */
+/** 页面 load 完成后回调（已 complete 则 setTimeout，否则等 pageshow）。登记到当前引擎实例，destroy 时撤销 */
 export const afterLoad = (callback: () => void): void => {
   if (document.readyState === 'complete') {
-    setTimeout(callback)
+    later(callback)
   } else {
-    addEventListener('pageshow', callback)
+    listen(window, 'pageshow', callback)
   }
 }
 
 export const beforeUnload = (callback: () => void): void => {
-  window.addEventListener('beforeunload', callback)
+  listen(window, 'beforeunload', callback)
 }
 
 export const unload = (callback: () => void): void => {
-  window.addEventListener('unload', callback)
+  listen(window, 'unload', callback)
 }
 
 export const validNumber = (nums: number | number[]): boolean => {

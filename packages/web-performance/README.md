@@ -15,7 +15,7 @@ npm i @simple-monitor/web-performance
 ```ts
 import { WebVitals } from '@simple-monitor/web-performance'
 
-new WebVitals({
+const engine = new WebVitals({
   reportCallback: (reportData) => {
     // reportData: { sessionId, appId, version, data: IMetrics, timestamp }
     console.log(reportData)
@@ -24,6 +24,9 @@ new WebVitals({
   resourceThreshold: 300,   // 慢资源阈值 ms
   resourceTopN: 10,
 })
+
+// 要停止时：
+engine.destroy() // 摘监听、取消定时器、断开 observer；此后不再上报。重新采集就 new 一个新实例
 ```
 
 ## 采集的指标
@@ -50,7 +53,7 @@ new WebVitals({
 ## API
 
 ### `WebVitals`
-采集类，构造即开始采集。
+采集类，构造即开始采集。`destroy()` 停止采集：实例内登记的监听、定时器、PerformanceObserver 随实例释放（见 [`lib/lifecycle.ts`](./src/lib/lifecycle.ts)），此后不再上报；要重新采集就新建实例。「页面首次隐藏时间」是页面级事实，它的监听不随实例销毁。独立使用（不注入 `eventSource`）时引擎自带 xhr / fetch / history 代理：同样每页只装一次、不还原，`destroy()` 后直通。
 
 ### `customContentfulPaint(): void`
 触发自定义首屏事件（SPA 适配）。

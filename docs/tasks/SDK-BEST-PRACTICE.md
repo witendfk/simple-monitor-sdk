@@ -581,6 +581,7 @@ describe('P7 协议契约', () => {
   - 验收（P2/P3）：fetch 一直 500，`destroy()` 后推进 60 秒，fetch 调用次数不再增加；destroy 后 dispatch `online`，fetch 不增加。
   - 结果（2026-12-15）：验收全绿（修复前实测销毁后重试跑到耗尽、共 3 次请求）。`BatchSender` 新增 `destroy()`：置停用标志、清缓冲、摘 `online` 监听；重试循环在每个尝试点、重放循环在每条缓存前都看停用标志，销毁后不再落缓存（落了缓存等于下次页面加载还会发出去）。入队、离场、恢复活跃同样停。`TransportData` 与 `BehaviorTracker` 的 `destroy` 改调它；`reset()` 保留为「只清缓冲、不停用」，给测试用。
   - 没动的部分：`bindLifecycle` 挂的 `pagehide` / `pageshow` / `visibilitychange` 监听仍在（一页一 client 的既定声明），销毁后它们触发的 `markLeaving` / `markActive` 都是 no-op。
+  - 后记（L-07，2026-12-16）：上面「没动的部分」补上了——两个通道的 `destroy` 现在摘掉自己的离场监听（`packages/core/src/lifecycle.ts` 的 `bindChannelLifecycle` 返回摘除函数）。
 - [x] **L-04 补 `flush()`，门面补齐导出**（对行）
   - 位置：`packages/web/src/index.ts:21-35`
   - 问题：门面不导出 `destroy`、`flush`、`track`、`time`。`client` 上没有 `flush`。
@@ -607,10 +608,20 @@ describe('P7 协议契约', () => {
   - 十个包声明 `"sideEffects": false`：`test/scripts/packageSideEffects.test.ts` 锁住字段在位，并在 `packages/` 下出现新包时变红。声明属实的前提做过源码审计：十个包的模块顶层没有任何带副作用的语句。
   - core README 把那三个常量写成「单例导出」，随之失真，整节重写；同文件里早已对不上源码的几行（`initOptions` / `setSilentFlag` / `_support` / `setTraceId`）对齐到现有导出。web README 里「框架适配从主入口导入」的写法也是错的（主入口零框架依赖，走子路径），一并改。
   - 牵出 C-24（见批 1）：导入期不再建实例，测试里的 GC 时机随之改变。
-- [ ] **L-07 destroy 后可重新 init**（对行；可选，先决定做不做）
-  - 现状：`packages/browser/src/index.ts` 头注释明确声明不支持（原生补丁闭包持有旧实例）。这是已声明的边界，不是遗漏。
-  - 做：接上 `packages/utils/src/interceptor.ts:62-121` 里没接线的还原逻辑，`destroy` 时调用。
-  - 不做：保持声明，L-03 把 `destroy` 的语义做诚实即可。
+- [x] **L-07 destroy 后可重新 init**（对行；清单里标的是「可选」——做了。L-03 把 `destroy` 做诚实之后，「停下来」有了入口，「重来」没有，而门面一侧连 `destroy` 都不导出）
+  - 修前实测：`packages/browser/src/index.ts` 头注释明确声明不支持（原生补丁闭包持有旧实例），这是已声明的边界。门面没有 `destroy`：init 之后再调 init 被防重入标记挡住（返回 `true`、什么都不做）。browser 侧用测试复位口解绑后换 client 重新 init，得到的是「半绑定」——`error` 这类监听器再装一套（新旧两个 client 各收到一次），XHR / fetch / console / history 的原生包装仍只认第一个 client。
+  - 没按清单原定的「做」走——不接 `packages/utils/src/interceptor.ts` 里的还原逻辑。两个原因。① 还原不安全：`source[name] = original` 假定包装之上没有别人；别的库或业务在我们之后包过同一个方法的话，还原会把它们的包装一起抹掉。业务在自己模块里存下的 `window.fetch` 引用也还是我们的包装，还原之后照样进一个已销毁的 client。② 还原换不来东西：包装在「没有绑定 client」时直通，对宿主等价于「没有监控」。
+  - 改成的做法：原生包装与监听每页只装一次，装的时候不认识任何 client，事件到来时取当前绑定的那个（`packages/browser/src/currentClient.ts`）。`destroy` 只解绑；重新 init 时采集器不重装，换成绑定新 client，PV 去重 / 曝光 / 停留等会话态从头开始（新实例有自己的首屏 PV）。
+  - 门面 `destroy()`（`packages/web/src/index.ts`）：解绑 browser 采集 → 销毁性能引擎 → 销毁门面初始化的那个 client → 重置默认实例 → 清防重入标记。没有初始化过时是 no-op。离开前想保住缓冲先 `await flush()`。
+  - 性能引擎新增 `destroy()`（`packages/web-performance/src/lib/lifecycle.ts`）：实例里的监听、定时器、PerformanceObserver 一律经 `listen` / `later` / `onDispose` 登记，`destroy` 时统一撤掉，上报口静音。此前引擎没有任何拆除路径，旧实例的监听和定时器在页面上一直活着。「页面首次隐藏时间」的监听是页面级事实，不随实例销毁。
+  - 两个通道的离场监听随 destroy 摘除，见 L-03 的后记。
+  - 自查补的口子（门面用例盖不到）：引擎独立使用（没注入 eventSource）时，xhr / fetch / history 由引擎自己代理（`packages/web-performance/src/lib/proxyHandler.ts`）。这三个代理是同一类问题——xhr / fetch 每页只装一次、闭包里攥着第一个实例的回调（destroy 后还在喂数据给已销毁的实例，新建的实例一个请求都收不到，ACT 压根不产出）；history 的包装没有安装标记，每建一个实例叠一层。改成与 browser 同一个做法：`bindRequestHandlers` / `bindRouteHandler` 把回调登记到当前实例，代理调用时取它，没有活着的实例就直通；解绑函数走 `onDispose`。顺带去掉了这个文件里的全部 `any`，`lint:ci` 的 warning 存量 161 → 146，上限同步下调。
+  - 验收（P2）：① init → destroy → init，destroy 之后的错误不进旧 client，重新 init 之后的错误进新 client 恰好一次；② 解绑期间 fetch / XHR / console / 路由 / 点击全部直通，宿主行为不变；③ init / destroy 循环不累积页面监听；④ 引擎 destroy 后 observer 全部 disconnected、旧 client 零上报，重新 init 后新实例照常上报。
+  - 结果（2026-12-16）：验收全绿。用例 `test/browser/reinit.test.ts`（5 条）、`test/web/reinit.test.ts`（4 条）、`test/web-performance/reinit.test.ts`（2 条，独立形态的代理）。修复前 9 条全挂在 `destroy is not a function` 上，半绑定另有一轮实测；独立形态那 2 条先红后绿（新实例收不到请求、history 包装叠层）。判别力用变异核对：去掉「解绑采集层」6 条红，去掉「销毁性能引擎」2 条红，去掉「清防重入标记」4 条红。
+  - 边界（如实声明）：同一时刻仍然一页一 client，已绑定别的 client 时再 init 告警忽略；已销毁的 `MonitorClient` 不能复活，重新 init 用的是新实例；原生包装不还原。
+  - 既有用例的三处改写：`test/browser/xhrPatch.test.ts`、`fetchPatch.test.ts` 的解绑从 `afterEach` 挪到 `afterAll`（同一文件里解绑之后，后面的用例就没有绑定了）；`hashRoutePv.test.ts` 的复位口改为只清行为会话态。
+  - 文档同步：SPEC §2.1、PRD「多实例」行并从「明确不做」里删掉这一条、ARCHITECTURE §2.1、`client.ts` 头注释里「原生补丁的还原由 browser 负责」这句不实的话、browser / web / core / web-performance 四个 README。`web-performance/ARCHITECTURE.md` §9 还写着「门面 init 还没集成、vue/react 还没 re-export」，整段早已失实，一并改成现状。
+  - 体积：browser 7228 → 7646 B、web-performance 9673 → 10363 B、web 1286 → 1406 B、core 24178 → 24358 B，见 S-05 第五次显式上调。
 
 ### 5.3 批 3：口径
 
@@ -712,6 +723,8 @@ describe('P7 协议契约', () => {
   - 第三次显式上调（批 2 第 1 组）：core 22496 → 23120（实测 22656 B），按 `computeLimit` 计算。增长 602 B 全在 `batchSender.ts` 一段（用 HEAD 版本的实际构建逐段比对过），对应 L-01 / L-03 新增的 38 行生命周期代码；产物未压缩标识符，每行约 16 B。逐处停用检查各守一个尝试点，可省的只有两三处防御性冗余（约 30 B），没有为此动刀。
   - 第四次显式上调（批 2 第 2 组）：core 23120 → 24672（实测 24178 B）、browser 7312 → 7376（实测 7228 B，含 C-24 的 +49 B）、web 1344 → 1360（实测 1286 B），均按 `computeLimit` 计算。browser 与 web 的门禁当时是绿的，但余量（84 B / 58 B）低于规则设计的噪声范围，一并回调。同一遍核对里 `web-performance` 也对齐了规则：9840 → 9872（实测 9673 B 没变；批 1 第 5 组时实测涨了 41 B、限值没动，余量 167 B 低于规则余量 193 B）。12 个入口的限值现在都等于 `computeLimit` 对当前实测的输出。
   - core 这次涨 1522 B，查清了构成：用 HEAD 版本的实际构建逐段比对，变动都在本次改动的文件里（client / batchSender / transportData / behavior / external / index），其余段不变。**构建产物不剥离注释**——`dist/index.mjs` 里能直接搜到源码的文档注释；把当前产物里的注释去掉再压，core 是 24178 → 16376 B，注释占 32%（7802 B）。这次新增的是公共 API `flush` 的文档注释，加上把发送结果贯通四层的代码；两者各占多少没有单独量（要再构建一次 HEAD 版本），按改动行各自压缩量估算，注释约占四分之三。中途把增长归因给「`async` 被降级成生成器」，把新写的 `async` 改成 Promise 链后体积没变——target 是 es2020，`async` 原生输出，那次是误判。
+  - 第五次显式上调（批 2 第 2 组，L-07）：browser 7376 → 7808（实测 7646 B）、web-performance 9872 → 10576（实测 10363 B）、web 1360 → 1472（实测 1406 B）、core 24672 → 24848（实测 24358 B），均按 `computeLimit` 计算。browser / web / web-performance 超限；core 的门禁是绿的，但余量 314 B 低于规则余量 487 B，一并重定。增长对应 destroy / 重新 init 的代码：browser 的「事件到来时取当前绑定 client」与行为会话态复位、web-performance 的生命周期登记、`destroy` 与独立形态代理的换绑、web 的 `destroy`、core 两个通道的离场监听摘除。这次没有像第四次那样逐段比对（要再构建一次 HEAD 版本），按改动文件归属。
+  - 待看的死代码（L-07 核对时发现，未动，归上面的瘦身后续）：`packages/utils/src/interceptor.ts` 的 `replaceTrackable` / `restoreMethod` / `isMethodReplaced` 全仓没有调用方；`packages/utils/README.md` 还写着 `setFlag` / `getFlag`，这两个函数已经不存在。
   - 未做（独立决定，会改变全部包的度量基准）：产物剥离注释。量纲是「用户下载的字节」，注释不该计入；怎么剥（构建期压空白 / 后处理 / 是否顺带压缩标识符）有取舍，产物的可读性会受影响。做的话 12 个入口的限值要整体重定，单独成一个提交。
 - [ ] **S-06 LICENSE 文件缺失**（对行）
   - 位置：`README.md:164` 链向不存在的 `LICENSE`。
@@ -722,7 +735,7 @@ describe('P7 协议契约', () => {
 | 批次                | 条数 | 完成 |
 | ------------------- | ---- | ---- |
 | 批 1 正确性         | 24   | 24   |
-| 批 2 传输与生命周期 | 7    | 5    |
+| 批 2 传输与生命周期 | 7    | 6    |
 | 批 3 口径           | 7    | 0    |
 | 批 4 诊断力         | 9    | 0    |
 | 服务端与门禁最小集  | 6    | 1    |

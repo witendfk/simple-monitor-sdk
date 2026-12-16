@@ -51,7 +51,7 @@ getDefaultMonitorClient().breadcrumb.getStack()
 - `getDefaultMonitorClient()` — 取默认 client，首次调用才创建。导入本包不创建实例、不挂任何监听（`package.json` 声明 `"sideEffects": false`，打包器可以整体摇掉没用到的部分）。
 - `resetDefaultMonitorClient()` — 丢弃默认 client（测试隔离用）。
 - `MonitorClient` — 组合根，一个实例 = 一套完整的监控运行时：
-  - `init(options)` / `destroy()`
+  - `init(options)`：校验必填项并绑定配置，重复调用幂等。`destroy()`：停止上报、清空总线/面包屑/开关、摘掉离场监听；已销毁的实例不能重新 `init`，请换新实例。
   - `send(data)`；`track(name, props?)` / `time(name)`；`captureException(err, hint?)` / `captureMessage(message, hint?)`；`setUser(user | null)` / `setTag(key, value)` / `setConsent(granted)`
   - `flush(timeout = 5000): Promise<boolean>` — 立即发出错误/性能与行为/API 两个通道的全部缓冲，不等 5 秒定时 / 10 条阈值。`true`：调用时刻缓冲里的事件都已处理完且没有发送失败（拿到 2xx，或被发送前钩子主动取消；缓冲为空也是 `true`）。`false`：网络错误 / 5xx 重试耗尽（事件已进离线缓存，下次页面加载或网络恢复时重放）、4xx 拒绝、信封组装失败，或超过 `timeout` 还没发完。超时只是不再等，在途请求与后台重试照常进行；传 `0` 一直等到发完。离线缓存里的旧信封不在这里重放。
   - 成员：`registry`（事件总线）/ `breadcrumb` / `options` / `transport` / `behavior` / `flags` / `session`。
@@ -143,7 +143,7 @@ getDefaultMonitorClient().breadcrumb.getStack()
 ## 可靠性与隐私边界（2026-09-30 复审，同日修复后更新）
 
 - 离场使用 `sendBeacon` 尽力发送，不能保证送达；IndexedDB 缓存重放已改为**确认服务端 2xx 才删除**对应信封，网络失败/非 2xx 保留待下轮（`src/idbCache.ts` drain/deleteById、`src/batchSender.ts` replay）——堆积由上限 50 条（丢最老）与 3 天过期兜底，不会无限增长。错误/性能通道与行为通道共用一份缓存，重放按页面单飞，`online` 不会让同一条缓存发两遍。
-- 离场时按 dsn 逐组投递（多个上报地址各发各的 beacon）；`destroy()` 之后不再有任何发送行为：在途重试停止、不落缓存、`online` 不再触发重放。
+- 离场时按 dsn 逐组投递（多个上报地址各发各的 beacon）；`destroy()` 之后不再有任何发送行为：在途重试停止、不落缓存、`online` 不再触发重放，`pagehide` / `pageshow` / `visibilitychange` 离场监听一并摘除。
 - `flush()` 的结果是「缓冲里的事件是否都被服务端确认」，不是「请求发过了」：重试耗尽后事件进了离线缓存，对 `flush` 来说仍是 `false`。同组请求在途时 `flush` 不并发、也不放弃——等在途结束再把期间新入队的一并发出去，在途那次的失败同样计入结果。
 - 导入本包没有副作用：不创建默认实例、不挂任何监听（十包均声明 `"sideEffects": false`，由 `test/web/importSideEffects.test.ts` 从行为上验证）。
 - 错误事件的 `message`/`name`/堆栈帧 URL/HTTP 文本已在信封出口统一脱敏（先 mask 后按协议上限截断，`src/envelope.ts`）。

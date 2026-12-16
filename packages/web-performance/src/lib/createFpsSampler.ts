@@ -1,4 +1,5 @@
 import { roundByFour } from '../utils'
+import { onDispose } from './lifecycle'
 
 export interface FpsSampler {
   /** 采样完成或被结算后兑现：平均帧率；一帧都没采到兑现 undefined */
@@ -51,6 +52,13 @@ const createFpsSampler = (count: number): FpsSampler => {
     resolveResult(value)
     return value
   }
+
+  // 引擎实例销毁：停掉采样循环。result 不兑现——调用方（initFPS）只拿它入库上报，
+  // 实例都没了，入库没有意义
+  onDispose(() => {
+    done = true
+    cancelAnimationFrame(timerId)
+  })
 
   const calculate = (): void => {
     if (done) return

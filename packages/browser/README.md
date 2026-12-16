@@ -21,7 +21,7 @@ init({
 })
 ```
 
-内部：`initCore`（校验 + 绑定配置）→ `setupReplace`（订阅处理器 + 装载采集器）。
+内部：`client.init(options)`（校验 + 绑定配置）→ `setupReplace(client)`（订阅处理器 + 绑定页面采集器）。
 
 ## 采集的事件
 
@@ -37,7 +37,8 @@ init({
 
 特性：
 - **防自循环**：SDK 自身的 `/report` 被 `isSdkTransportUrl` 拦截
-- **flag 幂等**：重复 init 不重复打补丁
+- **只装一次**：原生包装与监听每页只装一次，重复 init 不叠层；事件在发生时交给当前绑定的 client
+- **可停止、可重来**：`destroy()` 解绑后包装直通（宿主行为不变），同一页面可以重新 init
 - **钩子 try-catch**：单点失败不阻断主链路
 - **采样不伤原响应**：响应体采样用的克隆体与原响应同寿命。Node 自带的 fetch（undici）会在克隆体被回收时取消原响应里那条分支，业务晚读的响应会因此失效（C-24）；以原响应为键持有克隆体后不再发生，原响应被丢弃时两边一起回收
 - **silentXxx 开关**：`silentError` / `silentXhr` / `silentFetch` / `silentConsole` / `silentDom` / `silentHistory` / `silentUnhandledrejection`
@@ -45,7 +46,10 @@ init({
 ## API
 
 ### `init(options: InitOptions = {}, client = getDefaultMonitorClient()): boolean`
-浏览器采集入口（`client.init` + `setupReplace`）。返回 `false` 表示校验失败、未装载任何采集器（可修正配置后重试）。
+浏览器采集入口（`client.init` + `setupReplace`）。返回 `false` 表示校验失败、未装载任何采集器（可修正配置后重试）。已绑定别的 client 时告警忽略（同一时刻一页一 client，要换实例先 `destroy()`）。
+
+### `destroy(): void`
+停止浏览器采集并解绑当前 client。原生包装不还原，此后直通（宿主行为不变，只是不采集）；之后可以在同一个页面重新 `init`——采集器不重装，换绑到新的 client。不销毁 client 本身：要连缓冲、在途重试一起停，调 `client.destroy()`；门面 `@simple-monitor/web` 的 `destroy()` 两样都做。
 
 ### `setupReplace(client)`
 装载全部原生采集器（一般由 `init` 调用，不需手动）。

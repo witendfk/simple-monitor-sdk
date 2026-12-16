@@ -13,8 +13,12 @@ import type { InitOptions, PerformanceReportData } from '@simple-monitor/types'
 import { EventTypes } from '@simple-monitor/types'
 import type { IEventSource } from '@simple-monitor/web-performance'
 import { logger, getGlobal } from '@simple-monitor/utils'
-import { getDefaultMonitorClient } from '@simple-monitor/core'
-import { init as initBrowser } from '@simple-monitor/browser'
+import {
+  getDefaultMonitorClient,
+  resetDefaultMonitorClient,
+  type MonitorClient,
+} from '@simple-monitor/core'
+import { init as initBrowser, destroy as destroyBrowser } from '@simple-monitor/browser'
 import { WebVitals } from '@simple-monitor/web-performance'
 
 // 转出手动 API 与类型（S1：手动捕获/上下文/consent 与 log 同级暴露）
@@ -96,9 +100,8 @@ function toMetricValue(m: MetricsLike): unknown {
     : { value: m.value, ...score, detail: m.detail }
 }
 
-/** 把默认 client 的事件总线适配成性能引擎的事件源（只订阅，不打补丁） */
-function createEventSourceFromClient(): IEventSource {
-  const client = getDefaultMonitorClient()
+/** 把 client 的事件总线适配成性能引擎的事件源（只订阅，不打补丁；client.destroy 时随总线一起清掉） */
+function createEventSourceFromClient(client: MonitorClient): IEventSource {
   return {
     onRequest(complete: (url: string) => void): void {
       const relay = (data: { url?: string }): void => {
@@ -121,10 +124,14 @@ function createEventSourceFromClient(): IEventSource {
   }
 }
 
+/** 门面持有的运行时：init 时建立，destroy 时销毁（重建靠再次 init） */
+let engine: WebVitals | null = null
+let boundClient: MonitorClient | null = null
+
 /**
  * 初始化 Web 监控。
  *
- * - 幂等：已初始化过则告警并跳过，避免重复打补丁。
+ * - 幂等：已初始化过则告警并跳过，避免重复打补丁；要重来先 destroy()。
  * - browser 采集（错误/HTTP/面包屑）+ web-performance（性能）+ vue/react 适配统一在此编排。
  * - init 失败（缺 dsn/apikey）时短路：不装载采集器、不启用性能采集。
  *
@@ -142,27 +149,51 @@ export function init(options: InitOptions = {}): boolean {
   if (typeof window === 'undefined') {
     if (!client.init(options)) return false
     logger.warn('SSR/Node 环境检测到 window：仅绑定配置，浏览器采集已跳过')
+    boundClient = client
     _global[INIT_FLAG] = true
     return true
   }
   if (!initBrowser(options, client)) return false
+  boundClient = client
 
   // 性能采集（配置驱动，默认开；performance:false 关闭）
   if (options.performance !== false) {
-    {
-      new WebVitals({
-        immediately: false,
-        eventSource: createEventSourceFromClient(),
-        reportCallback: (reportData) => {
-          const perf = toPerformanceReport(reportData)
-          if (perf) client.send(perf)
-        },
-        resourceThreshold: options.resourceThreshold,
-        resourceTopN: options.resourceTopN,
-      })
-    }
+    engine = new WebVitals({
+      immediately: false,
+      eventSource: createEventSourceFromClient(client),
+      reportCallback: (reportData) => {
+        const perf = toPerformanceReport(reportData)
+        if (perf) client.send(perf)
+      },
+      resourceThreshold: options.resourceThreshold,
+      resourceTopN: options.resourceTopN,
+    })
   }
 
   _global[INIT_FLAG] = true
   return true
+}
+
+/**
+ * 停止全部监控，之后可以重新 init（StrictMode 的双重调用、HMR、测试隔离）。
+ *
+ * - 浏览器采集解绑：原生包装保留、此后直通（宿主行为不变，只是不采集）；
+ * - 性能引擎销毁：摘监听、取消定时器、断开 observer，不再上报；
+ * - 门面初始化的那个 client 销毁：缓冲丢弃、在途重试停止，之后不再有任何发送行为。
+ *   离开前想保住缓冲，先 `await flush()`；
+ * - 默认实例与防重入标记一并撤掉，下一次 init 重新建。
+ *
+ * 没有初始化过（或 init 校验失败）时调用是 no-op。
+ */
+export function destroy(): void {
+  if (!_global[INIT_FLAG]) return
+  destroyBrowser()
+  engine?.destroy()
+  engine = null
+  const client = boundClient
+  boundClient = null
+  client?.destroy()
+  // 已销毁的实例不能重新 init：默认实例是门面建的那个的话，撤掉让下一次 init 重新建
+  if (client && getDefaultMonitorClient() === client) resetDefaultMonitorClient()
+  delete _global[INIT_FLAG]
 }

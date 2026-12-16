@@ -8,7 +8,7 @@
  * 被同 URL 去重合并成 1 条 PV。并入 hash 路由后出口也要跟着改——PV url 过 stripUrlQuery，
  * 它在 `#` 处截断，路由到不了服务端。
  */
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach, afterAll } from 'vitest'
 import { MonitorClient } from '@simple-monitor/core'
 import { setupReplace } from '../../packages/browser/src/setupReplace'
 import { __resetInstrumentationForTest } from '../../packages/browser/src/index'
@@ -52,9 +52,12 @@ describe('hash 路由的 PV（C-18）', () => {
     backToFirstScreen('/')
     expect(pvUrls()).toEqual(['/'])
   })
+  // 全文件共用一个绑定（文件末尾才解绑）：history 包装触发时找「当前绑定的 client」
   afterEach(() => {
-    __resetInstrumentationForTest()
     __resetBehaviorsForTest()
+  })
+  afterAll(() => {
+    __resetInstrumentationForTest()
   })
 
   it('C-18 验收：pushState("#/a") 再 pushState("#/b")，共 3 条 PV（首屏加两次路由）', () => {

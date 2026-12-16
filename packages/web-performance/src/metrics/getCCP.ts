@@ -10,8 +10,9 @@
  *    独立使用（不传 source）时保持自有 proxy 兜底；
  *  - 「首次访问」状态随 init 闭包走，路由变化监听经 source 或 onPageChange。
  */
-import { proxyFetch, proxyXhr } from '../lib/proxyHandler'
+import { bindRequestHandlers } from '../lib/proxyHandler'
 import { onPageChange } from '../lib/onPageChange'
+import { later, listen, onDispose } from '../lib/lifecycle'
 import type { IEventSource } from '../types'
 import type MetricsStore from '../lib/store'
 import type { IReportHandler, IScoreConfig } from '../types'
@@ -107,7 +108,7 @@ export const initCCP = (
   }
 
   const computeCCP = (): void => {
-    setTimeout(() => {
+    later(() => {
       const images = Array.from(document.querySelectorAll('img')).filter(
         (image) => !image.complete && image.src
       )
@@ -120,8 +121,8 @@ export const initCCP = (
           }
         }
         images.forEach((image) => {
-          image.addEventListener('load', finish)
-          image.addEventListener('error', finish)
+          listen(image, 'load', finish)
+          listen(image, 'error', finish)
         })
       } else {
         storeMetrics(metricsName.CCP, performance.now(), store, scoreConfig)
@@ -150,7 +151,8 @@ export const initCCP = (
 
   // 首屏判定事件（pageshow / 自定义事件）
   const event = isCustomEvent ? 'custom-contentful-paint' : 'pageshow'
-  addEventListener(
+  listen(
+    window,
     event,
     () => {
       if (!firstVisited) return
@@ -186,23 +188,17 @@ export const initCCP = (
       firstVisited = false
       reportMetrics()
     })
-    setTimeout(() => reportMetrics(), maxWaitCCPDuration)
+    later(() => reportMetrics(), maxWaitCCPDuration)
   }
 
-  // 请求监听：优先事件源（ADR-3 统一拦截层），独立使用时回退自有 proxy
+  // 请求监听：优先事件源（ADR-3 统一拦截层），独立使用时回退自有 proxy——
+  // 回调登记到当前实例，destroy 时解绑（代理本身每页只装一次，见 proxyHandler）
   if (source) {
     source.onRequest((url) => {
       beforeHandler(url)
       afterHandler(url)
     })
   } else {
-    proxyXhr(
-      (url) => beforeHandler(url),
-      (url) => afterHandler(url)
-    )
-    proxyFetch(
-      (url) => beforeHandler(url),
-      (url) => afterHandler(url)
-    )
+    onDispose(bindRequestHandlers({ before: beforeHandler, after: afterHandler }))
   }
 }

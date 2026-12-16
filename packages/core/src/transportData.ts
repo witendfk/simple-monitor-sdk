@@ -37,6 +37,7 @@ import { toErrorEvent, toPerfEvent, buildEnvelope } from './envelope'
 import { BatchSender } from './batchSender'
 import { SessionManager } from './session'
 import type { ClientOptions } from './options'
+import { bindChannelLifecycle } from './lifecycle'
 
 // 获取全局对象
 const _global = getGlobal<any>()
@@ -86,6 +87,8 @@ export class TransportData implements ITransportData {
   private readonly sender: BatchSender
   private lifecycleBound = false
   private replayed = false
+  /** 离场监听的摘除函数（destroy 时调用；不摘的话同页反复 init 会一轮一轮累积） */
+  private detachLifecycle: (() => void) | null = null
   /** 在途的 send 管道（beforePost 里的钩子可以是异步的，入队可能晚于 send 返回） */
   private readonly pendingSends = new Set<Promise<void>>()
 
@@ -400,17 +403,11 @@ export class TransportData implements ITransportData {
   bindLifecycle(): void {
     if (this.lifecycleBound) return
     this.lifecycleBound = true
-    if (!_global || typeof _global.addEventListener !== 'function') return
     try {
-      _global.addEventListener('pagehide', () => this.sender.markLeaving())
-      _global.addEventListener('pageshow', () => this.sender.markActive())
-      const doc = _global.document
-      if (doc && typeof doc.addEventListener === 'function') {
-        doc.addEventListener('visibilitychange', () => {
-          if (doc.visibilityState === 'hidden') this.sender.markLeaving()
-          else this.sender.markActive()
-        })
-      }
+      this.detachLifecycle = bindChannelLifecycle(
+        () => this.sender.markLeaving(),
+        () => this.sender.markActive()
+      )
     } catch (error) {
       logger.error('bindLifecycle error:', error)
     }
@@ -525,10 +522,12 @@ export class TransportData implements ITransportData {
     return Promise.all([...this.pendingSends]).then(() => this.flush())
   }
 
-  /** 销毁上报通道：丢弃缓冲、停掉重试与重放、摘掉 online 监听——销毁后不再有任何发送行为 */
+  /** 销毁上报通道：丢弃缓冲、停掉重试与重放、摘掉 online 与离场监听——销毁后不再有任何发送行为 */
   destroy(): void {
     this.sender.destroy()
     this.queue.clear()
+    this.detachLifecycle?.()
+    this.detachLifecycle = null
   }
 
   /** 当前缓冲条数（测试观测用） */

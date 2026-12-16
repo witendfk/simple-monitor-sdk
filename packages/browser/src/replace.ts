@@ -5,8 +5,9 @@
  * 拿到原生事件 → 解析出数据 → client.registry 分发。
  * 不做 transform / send —— 那是 handleEvents.ts 的职责。
  *
- * M1：全部采集函数接收 client（读静默开关/配置、写追踪头），不再依赖全局单例。
- * 幂等：由 browser/init 的 client.initialized 守卫保证「只装载一次」；
+ * 页面级 instrumentation（L-07）：包装与监听每个页面只装一次，装的时候不认识任何 client；
+ * 事件到来时取「当前绑定的 client」（currentClient）。没有绑定就直通——宿主行为不变，只是不采集。
+ * 所以 destroy 之后同一个页面可以换 client 重新 init，每个事件恰好进当前绑定的那一个实例。
  * replaceOld 的 __monitor_wrapped 标记防同方法被其他库重复包装。
  */
 
@@ -23,6 +24,7 @@ import {
 } from '@simple-monitor/utils'
 import type { MonitorClient } from '@simple-monitor/core'
 import type { ResourceErrorTarget, MonitorHttp, MonitorXMLHttpRequest } from '@simple-monitor/types'
+import { getInstrumentedClient } from './currentClient'
 
 /**
  * 判断 event.target 是否为资源元素（img/script/link 等）。
@@ -36,11 +38,13 @@ function isResourceTarget(target: EventTarget | null): target is HTMLElement {
  * 监听全局 error 事件，分流「代码错误」与「资源错误」。
  * 两者使用独立静默开关（ERROR / RESOURCE_ERROR_EVENT），互不连带。
  */
-export function listenError(client: MonitorClient): void {
+export function listenError(): void {
   on(
     window,
     'error',
     (e: Event) => {
+      const client = getInstrumentedClient()
+      if (!client) return
       const target = e.target as EventTarget | null
 
       // 资源错误：target 是元素
@@ -67,9 +71,10 @@ export function listenError(client: MonitorClient): void {
 /**
  * 监听未捕获的 Promise rejection。
  */
-export function listenUnhandledRejection(client: MonitorClient): void {
+export function listenUnhandledRejection(): void {
   on(window, 'unhandledrejection', (e: Event) => {
-    if (client.isSilent(EventTypes.UNHANDLEDREJECTION)) return
+    const client = getInstrumentedClient()
+    if (!client || client.isSilent(EventTypes.UNHANDLEDREJECTION)) return
     const reason = (e as PromiseRejectionEvent).reason
     client.registry.trigger(EventTypes.UNHANDLEDREJECTION, reason)
   })
@@ -86,7 +91,7 @@ export function listenUnhandledRejection(client: MonitorClient): void {
  * 防自循环：open 时用 isSdkTransportUrl 判定是否为上报地址，
  * 是则在 monitor_xhr.isSdkUrl 打标，完成时跳过分发。
  */
-export function xhrReplace(client: MonitorClient): void {
+export function xhrReplace(): void {
   if (typeof window === 'undefined' || typeof XMLHttpRequest === 'undefined') return
   const proto = XMLHttpRequest.prototype
 
@@ -102,6 +107,12 @@ export function xhrReplace(client: MonitorClient): void {
         // 它会在原生 open 内部同步派发 abort / loadend。这组事件属于上一个请求，必须让它读到
         // 上一个 monitor_xhr；先重置的话会把新请求误标成「已取消」，新请求完成后不被采集
         originalOpen.apply(this, args)
+        const client = getInstrumentedClient()
+        if (!client) {
+          // 没有绑定（destroy 之后）：清掉绑定期间留下的记录，send 也就不会再挂完成监听
+          delete this.monitor_xhr
+          return
+        }
         this.monitor_xhr = {
           type: HttpTypes.XHR,
           method,
@@ -138,7 +149,7 @@ export function xhrReplace(client: MonitorClient): void {
 
         // 完成监听触发即摘除（loadend + once）。旧实现每次 send 都挂一个 readystatechange 且从不摘除：
         // 业务复用 XHR 实例（连接池、重试封装）时监听器逐次累积，第 N 次请求会被采集 N 次
-        const onLoadEnd = (): void => completeXhr(this, client)
+        const onLoadEnd = (): void => completeXhr(this)
         this.addEventListener('loadend', onLoadEnd, { once: true })
 
         // 业务主动 abort() 不是失败：打标，handler 据此只留面包屑不上报。监听每个实例只挂一次
@@ -179,7 +190,7 @@ function safeResponseText(xhr: XMLHttpRequest): string {
 }
 
 /** XHR 完成时补全 status/耗时/响应体，按 isSdkUrl / 静默开关决定是否分发（aborted 标记随数据交给 handler）。 */
-function completeXhr(xhr: MonitorXMLHttpRequest, client: MonitorClient): void {
+function completeXhr(xhr: MonitorXMLHttpRequest): void {
   try {
     const monitorXhr = xhr.monitor_xhr
     if (!monitorXhr) return
@@ -188,7 +199,9 @@ function completeXhr(xhr: MonitorXMLHttpRequest, client: MonitorClient): void {
     monitorXhr.time = monitorXhr.sTime
     monitorXhr.responseText = safeResponseText(xhr)
     if (monitorXhr.isSdkUrl) return
-    if (client.isSilent(EventTypes.XHR)) return
+    // 请求发出后才 destroy 的情况：完成时没有绑定，不采集
+    const client = getInstrumentedClient()
+    if (!client || client.isSilent(EventTypes.XHR)) return
     client.registry.trigger(EventTypes.XHR, monitorXhr)
   } catch {
     // 采集异常不允许波及业务请求回调
@@ -207,7 +220,7 @@ function sanitizeReqData(body: unknown): string {
  * 包装 window.fetch：记录请求信息，响应/失败时触发采集。
  * 二进制/大响应跳过 body 读取（clone().text() 会把整个 body 拉进内存）。
  */
-export function fetchReplace(client: MonitorClient): void {
+export function fetchReplace(): void {
   if (typeof window === 'undefined' || typeof window.fetch !== 'function') return
 
   replaceOld(
@@ -215,6 +228,15 @@ export function fetchReplace(client: MonitorClient): void {
     'fetch',
     (originalFetch) =>
       function (this: unknown, input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
+        const call = (requestInit?: RequestInit): Promise<Response> =>
+          (originalFetch as (...a: unknown[]) => Promise<Response>).apply(window, [
+            input,
+            requestInit,
+          ])
+        // 没有绑定（destroy 之后）：原样直通，连追踪头都不注入
+        const client = getInstrumentedClient()
+        if (!client) return call(init)
+
         const url = resolveFetchUrl(input)
         const sTime = getTimestamp()
         const method = resolveFetchMethod(input, init)
@@ -222,10 +244,7 @@ export function fetchReplace(client: MonitorClient): void {
         // 与 xhr 通道的 isSdkUrl 语义对齐（§3.7：上报请求混入面包屑 + dsn
         // 不可用时的自反馈放大）
         if (client.transport.isSdkTransportUrl(url)) {
-          return (originalFetch as (...a: unknown[]) => Promise<Response>).apply(window, [
-            input,
-            init,
-          ])
+          return call(init)
         }
 
         // 追踪头注入（ADR-7）：复制请求头后写入，保持业务原 init 不被修改
@@ -250,7 +269,7 @@ export function fetchReplace(client: MonitorClient): void {
           .then(
             (res: Response) => {
               readResponseBody(res, (text) => {
-                triggerFetch(client, {
+                triggerFetch({
                   type: HttpTypes.FETCH,
                   url,
                   method,
@@ -268,7 +287,7 @@ export function fetchReplace(client: MonitorClient): void {
             (err: unknown) => {
               // 业务主动取消（AbortController / signal）不是失败：带上 aborted 标记，handler 只留面包屑不上报。
               // AbortSignal.timeout 触发的 TimeoutError 不在此列——超时是真实失败
-              triggerFetch(client, {
+              triggerFetch({
                 type: HttpTypes.FETCH,
                 url,
                 method,
@@ -394,8 +413,10 @@ function isAbortError(err: unknown): boolean {
   return !!err && typeof err === 'object' && (err as { name?: unknown }).name === 'AbortError'
 }
 
-function triggerFetch(client: MonitorClient, data: MonitorHttp): void {
-  if (client.isSilent(EventTypes.FETCH)) return
+function triggerFetch(data: MonitorHttp): void {
+  // 请求发出后才 destroy 的情况：没有绑定，不采集
+  const client = getInstrumentedClient()
+  if (!client || client.isSilent(EventTypes.FETCH)) return
   client.registry.trigger(EventTypes.FETCH, data)
 }
 
@@ -404,7 +425,7 @@ function triggerFetch(client: MonitorClient, data: MonitorHttp): void {
  * 再执行原方法（保证业务日志正常输出）。
  * 受 silentConsole 控制（handler 侧检查）；是否真正写入面包屑由 handleConsole 决定。
  */
-export function consoleReplace(client: MonitorClient): void {
+export function consoleReplace(): void {
   if (typeof console === 'undefined' || !console) return
   const levels = ['log', 'info', 'warn', 'error', 'debug']
   levels.forEach((level) => {
@@ -413,7 +434,8 @@ export function consoleReplace(client: MonitorClient): void {
       level,
       (original) =>
         function (...args: unknown[]): void {
-          client.registry.trigger(EventTypes.CONSOLE, { level, args })
+          const client = getInstrumentedClient()
+          if (client) client.registry.trigger(EventTypes.CONSOLE, { level, args })
           if (typeof original === 'function') {
             original.apply(console, args)
           }
@@ -424,19 +446,30 @@ export function consoleReplace(client: MonitorClient): void {
 
 /**
  * DOM 点击采集：节流后把目标节点序列化为字符串 → 面包屑（还原用户操作链）。
- * 节流间隔取 options.throttleDelayTime（默认 200ms，与配置默认值一致）。
+ * 节流间隔取 options.throttleDelayTime（默认 200ms，与配置默认值一致），是 client 的配置——
+ * 按 client 各建一个节流函数，随 client 回收。
  */
-export function domReplace(client: MonitorClient): void {
+export function domReplace(): void {
   if (typeof document === 'undefined') return
-  const handler = throttle((e: Event): void => {
-    if (client.isSilent(EventTypes.DOM)) return
-    const target = e.target as HTMLElement
-    const html = htmlElementAsString(target)
-    if (html) {
-      client.registry.trigger(EventTypes.DOM, { category: 'click', data: html })
+  const throttled = new WeakMap<MonitorClient, (e: Event) => void>()
+  const handler = (e: Event): void => {
+    const client = getInstrumentedClient()
+    if (!client) return
+    let fn = throttled.get(client)
+    if (!fn) {
+      fn = throttle((evt: Event): void => {
+        const current = getInstrumentedClient()
+        if (!current || current.isSilent(EventTypes.DOM)) return
+        const html = htmlElementAsString(evt.target as HTMLElement)
+        if (html) {
+          current.registry.trigger(EventTypes.DOM, { category: 'click', data: html })
+        }
+      }, client.options.throttleDelayTime)
+      throttled.set(client, fn)
     }
-  }, client.options.throttleDelayTime)
-  on(document, 'click', handler as EventListener, true)
+    fn(e)
+  }
+  on(document, 'click', handler, true)
 }
 
 /**
@@ -445,9 +478,14 @@ export function domReplace(client: MonitorClient): void {
  */
 let lastHref = ''
 
-export function historyReplace(client: MonitorClient): void {
-  if (typeof window === 'undefined' || typeof window.history === 'undefined') return
+/** 绑定 client 时复位路由基线：此后第一次路由变化的 from 是绑定当时的地址 */
+export function resetRouteBaseline(): void {
   lastHref = getLocationHref()
+}
+
+export function historyReplace(): void {
+  if (typeof window === 'undefined' || typeof window.history === 'undefined') return
+  resetRouteBaseline()
 
   const wrap = (method: 'pushState' | 'replaceState'): void => {
     replaceOld(
@@ -457,7 +495,7 @@ export function historyReplace(client: MonitorClient): void {
         function (...args: any[]): void {
           const url = args[2]
           original.apply(history, args)
-          triggerRoute(client, url)
+          triggerRoute(url)
         }
     )
   }
@@ -469,15 +507,15 @@ export function historyReplace(client: MonitorClient): void {
     // 不传 from：与 pushState/popstate 统一走 lastHref 去重——修复
     // 「pushState(#/b) 已触发 HISTORY 且 lastHref 已更新，随后的 hashchange
     // 再以 oldURL 触发一次」的双面包屑（vue-router hash 模式必现，§3.7）
-    triggerRoute(client, ev.newURL)
+    triggerRoute(ev.newURL)
   })
   on(window, 'popstate', () => {
-    triggerRoute(client, getLocationHref())
+    triggerRoute(getLocationHref())
   })
 }
 
 /** 规范化目标地址（补全相对路径），去重相同路由，再按静默开关决定是否分发。 */
-function triggerRoute(client: MonitorClient, to?: string | null, from?: string | null): void {
+function triggerRoute(to?: string | null, from?: string | null): void {
   const fromUrl = from || lastHref
   let toUrl = to || getLocationHref()
   if (toUrl && !/^https?:\/\//.test(toUrl)) {
@@ -487,7 +525,9 @@ function triggerRoute(client: MonitorClient, to?: string | null, from?: string |
       /* 解析失败保持原值 */
     }
   }
-  if (fromUrl === toUrl) {
+  const client = getInstrumentedClient()
+  if (fromUrl === toUrl || !client) {
+    // 没有绑定（destroy 之后）也照常更新基线：下一次路由的去重与 from 都以真实地址为准
     lastHref = toUrl
     return
   }

@@ -47,7 +47,7 @@ types / shared（契约） → utils（AOP replaceOld、微任务队列、mask �
 
 - **core 是组合根**：`MonitorClient` 类 + 显式依赖注入（transport/storage 皆可替换），`init()` 为创建默认全局实例的语法糖。
 - **ADR-3 统一拦截层**：原生 API 包装只发生在 browser 包；web-performance 订阅事件总线拿数据（独立使用时保留自有 proxy 兜底）。
-- **多实例语义**：一页一 client（页面级 instrumentation 单例），模块级状态全部进实例。
+- **多实例语义**：同一时刻一页一 client（页面级 instrumentation 每页只装一次，事件在发生时交给当前绑定的实例），模块级状态全部进实例。`destroy()` 后可同页重新 init：browser 采集器换绑新实例、web-performance 引擎销毁重建（`lib/lifecycle.ts` 登记的监听 / 定时器 / observer 随实例释放）。
 
 ### 2.2 三条数据流
 

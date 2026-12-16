@@ -16,10 +16,16 @@ let bound = false
 function bindOnce(): void {
   if (bound || typeof document === 'undefined') return
   bound = true
-  onHidden((e: Event) => {
-    const ts = typeof e.timeStamp === 'number' && e.timeStamp > 0 ? e.timeStamp : 0
-    firstHiddenTime = Math.min(firstHiddenTime, ts)
-  }, true)
+  // 第三个参数 page=true：这对监听是页面级的，不随引擎实例销毁而摘除——bindOnce 只注册一次，
+  // 摘掉之后再建的新实例（destroy 后重新 init）就永远等不到那次隐藏了
+  onHidden(
+    (e: Event) => {
+      const ts = typeof e.timeStamp === 'number' && e.timeStamp > 0 ? e.timeStamp : 0
+      firstHiddenTime = Math.min(firstHiddenTime, ts)
+    },
+    true,
+    true
+  )
 }
 
 const getFirstHiddenTime = () => {

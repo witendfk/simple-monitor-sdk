@@ -12,7 +12,7 @@
 - **职责**：把浏览器零散的性能数据源，统一采集 → 封装成指标 → 通过 `reportCallback` 交给业务。
 - **边界**：它**不做网络上报**（发请求是 core / 业务的事）。采集引擎通过一个回调 [`reportCallback`](src/types.ts) 把数据吐出去，自己和 transport 解耦——这样能独立测试、独立复用。
 
-入口是 [`WebVitals`](src/index.ts) 类，业务 `new WebVitals(config)` 即开始采集。
+入口是 [`WebVitals`](src/index.ts) 类，业务 `new WebVitals(config)` 即开始采集；`destroy()` 停止——实例内登记的监听 / 定时器 / observer 一并释放（[lib/lifecycle.ts](src/lib/lifecycle.ts)），之后可以新建实例。
 
 ---
 
@@ -187,7 +187,7 @@ flowchart TD
   - ✅ fetch 的 resource 是 Request 对象时归一化为 url（`normalizeResource`），否则 `getApiPath` 崩。
   - ✅ fetch reject 也调 afterHandler（失败请求也算结束，否则 ACT 永远等不到）。
   - ✅ reportMetrics 用 urgent 同步上报（卸载不丢）。
-  - 🟡 `remoteQueue`/`isDone`/`reportLock` 是模块级单例状态，多实例会串（单实例无问题，重构待定）。
+  - ✅ `remoteQueue`/`isDone`/`reportLock` 是 `initCCP` 内的局部状态（旧实现是模块级单例，多实例互串）。
 - **代码**：[getCCP.ts](src/metrics/getCCP.ts)
 
 ### 6.7 Navigation Timing（加载瀑布）
@@ -262,7 +262,7 @@ reportCallback 抛错时两条路径（urgent 同步、rIC 空闲）都就地隔
 | 卸载走 urgent 同步 | idle 在页面销毁后不执行，会丢数据 |
 | CLS 用 session-window | 对齐 2021 官方定义，旧累加是无界计数器 |
 | INP 聚合 + P98 | 已对齐官方 web-vitals 语义 |
-| CCP 状态用模块单例 | 简化（单实例下无问题），多实例是已知边界 |
+| 实例资源经 lifecycle 登记 | 监听 / 定时器 / observer 归属「最近一次开始构造的实例」，`destroy()` 一次释放；同一时刻只支持一个活着的实例（门面同一时刻只建一个）。独立形态自带的 xhr / fetch / history 代理每页只装一次、不还原，调用时取当前实例的回调，没有活着的实例就直通（[lib/proxyHandler.ts](src/lib/proxyHandler.ts)） |
 | RT 从 CCP 剥离独立 | resource timing 是通用诊断能力，不属于自定义首屏 |
 | RT 阈值可配 | "多慢算慢"无官方规范，业务自定（默认 300ms） |
 
@@ -283,23 +283,31 @@ web-performance 是**端侧采集层**的独立引擎，不直接给业务方。
 | **配置驱动**（自动采集） | browser（错误/HTTP）、**web-performance** | 进 `init({...})`，门面内部启动采集器 | `init({ performance: true })` |
 | **API 导出**（框架专属） | vue（插件）、react（组件/函数） | 门面 `re-export` API | `app.use(MonitorVue)` / `<ErrorBoundary>` |
 
-**web-performance 属配置驱动**——业务方不该直接 `new WebVitals`，而是 `init({ performance: true })`，由门面 init 内部启动：
+**web-performance 属配置驱动**——业务方不该直接 `new WebVitals`，而是 `init({ performance: true })`，由门面 init 内部启动；门面 `destroy()` 时销毁：
 
 ```ts
-// packages/web/src/index.ts 的 init 内部（集成待写）
-initBrowser(options)                                  // 错误/HTTP/面包屑
-new WebVitals({                                       // 性能（配置驱动）
-  reportCallback: (data) => transportData.send(data), // 接 core 的 beacon-aware send
+// packages/web/src/index.ts 内部
+initBrowser(options, client) // 错误/HTTP/面包屑
+engine = new WebVitals({
+  // 性能（配置驱动）
+  eventSource: client 的事件总线, // 只订阅，不打补丁（ADR-3）
+  reportCallback: (reportData) => client.send(toPerformanceReport(reportData)), // 接 core 的 beacon-aware send
   resourceThreshold: options.resourceThreshold,
+  resourceTopN: options.resourceTopN,
 })
+
+destroy() {
+  // 停止全部监控，之后可重新 init
+  解绑 browser 采集 → engine.destroy() → client.destroy()
+}
 ```
 
-vue/react 则属 **API 导出**——门面 `re-export MonitorVue / ErrorBoundary / errorBoundaryReport`，业务方 `import` 后接入框架（`app.use()` / 包裹组件），init 没法替业务方做这步。
+vue/react 则属 **API 导出**——走子路径 `@simple-monitor/web/vue` / `@simple-monitor/web/react`，业务方 `import` 后接入框架（`app.use()` / 包裹组件），init 没法替业务方做这步。
 
-### 现状（应用层缺口）
+### 现状
 
-- web 包 [package.json](../web/package.json) **已依赖** web-performance，但 `init` 还没集成（[index.ts](../web/src/index.ts) 注释写"未来"）
-- vue/react 包已实现（MonitorVue / ErrorBoundary / errorBoundaryReport），门面也还没 re-export
-- 对齐 [框架与设计文档.md](../../框架与设计文档.md) 的门面模式（line 48/59）与"web-performance 复用 core transport"计划（line 272）
+- web 门面 `init` 已集成 web-performance：`performance` 默认开，`performance: false` 关闭；性能数据经 `toPerformanceReport` 转成 core 的 `PerformanceReportData`，走 `client.send`。
+- vue / react 适配经子路径转出，主入口零框架依赖。
+- 门面 `destroy()` 会销毁引擎实例；门面同一时刻只持有一个引擎，重新 init 时新建。
 
-> 即：web-performance **采集引擎本身**（采集逻辑 + reportCallback 契约 + 单测）已就绪；把它接进 web 门面 init、连同 vue/react 一起 re-export，是**应用层 part** 的事，不在本采集引擎范围内。
+> 即：采集引擎（采集逻辑 + reportCallback 契约 + 单测）与它接进门面的部分都已落地；引擎自身不做网络上报、不耦合框架，这两条边界不变。

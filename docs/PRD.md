@@ -252,7 +252,7 @@
 | **文档**           | 核心规范只维护 PRD/SPEC/ARCHITECTURE/DESIGN + CURRENT；对外接入指南待产品落地后补，现阶段从 README 与 PUBLISH.md 接入                     | ✅ 内部文档；🚧 对外指南                 |
 | **多环境区分**     | release/env 字段贯穿协议、存储与查询                                                                                                      | ✅                                       |
 | **SSR 安全**       | 无 window 环境不崩溃（isSupported 守卫、门面只绑配置）                                                                                    | ✅                                       |
-| **多实例**         | 一页一 client（页面级 instrumentation 单例）；destroy 后同页重建不支持（明示边界，重置请刷新）                                            | ✅                                       |
+| **多实例**         | 同一时刻一页一 client；destroy 后可同页重新 init（换绑新实例、引擎重建，重置不必刷新）                                                  | ✅                                         |
 | **平台范围**       | Web（含 SPA）；小程序按 ADR-10 两步走（原生 wx → uniapp mp 目标）                                                                         | ✅ Web；🚧 M11/M12                       |
 | **数据保留期限**   | 事件明细保留期限须为产品口径并写入接入文档：当前 ClickHouse 形态 TTL 30 天（Memory 形态随内存上限淘汰）；M7.5 分表目标 90 天，届时定稿可配置策略 | 🚧 M7.5                                  |
 
@@ -283,7 +283,6 @@
 - Taro、uniapp H5 编译目标、支付宝/抖音等直出独立适配（小程序支持两步走见 §3.10）
 - Flutter 多平台（残留已清理）
 - 生产级 SaaS（多租户隔离/SLA，C 档仅纳入演进叙事）
-- destroy 后同页重建（声明边界：重置请刷新页面；iframe/微前端多实例不受限）
 
 **候选演进池**（未纳入本期承诺；圈定优先级后修订本 PRD 再立项）：
 

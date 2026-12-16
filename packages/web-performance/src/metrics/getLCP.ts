@@ -7,6 +7,7 @@ import type MetricsStore from '../lib/store'
 import { roundByFour } from '../utils'
 import observe from '../lib/observe'
 import calcScore from '../lib/calculateScore'
+import { listen } from '../lib/lifecycle'
 
 const getLCP = (lcp: { value: PerformanceEntry | undefined }): PerformanceObserver | undefined => {
   if (!isPerformanceObserverSupported()) {
@@ -70,7 +71,8 @@ export const initLCP = (
   if (immediately) onHidden(() => finalize(true), true)
   else store.addFinalizer(() => finalize(true))
   ;['click', 'keydown'].forEach((event: string) => {
-    addEventListener(
+    listen(
+      window,
       event,
       () => {
         finalize(false)

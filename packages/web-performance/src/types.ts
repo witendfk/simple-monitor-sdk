@@ -88,6 +88,11 @@ export interface IWebVitals {
   setEndMark(markName: string): void
   clearMark(markName: string): void
   customContentfulPaint(): void
+  /**
+   * 销毁实例：摘掉它登记的全部监听、取消定时器、断开 PerformanceObserver，此后不再上报。
+   * 之后可以新建实例（门面 destroy 后同页重新 init）。
+   */
+  destroy(): void
 }
 
 export interface IReportHandler {

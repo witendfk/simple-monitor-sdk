@@ -14,6 +14,7 @@ import type { ApiPayload, BehaviorPayload } from '@simple-monitor/protocol'
 import { LIMITS } from '@simple-monitor/protocol'
 import { logger } from '@simple-monitor/utils'
 import { BatchSender } from './batchSender'
+import { bindChannelLifecycle } from './lifecycle'
 import { buildBehaviorEnvelope, type BehaviorEnvelopeContext } from './behaviorEnvelope'
 
 export interface BehaviorTrackerDeps {
@@ -81,6 +82,8 @@ export class BehaviorTracker {
   private readonly sender: BatchSender
   private count = 0
   private destroyed = false
+  /** 离场监听的摘除函数（destroy 时调用；不摘的话同页反复 init 会一轮一轮累积） */
+  private detachLifecycle: (() => void) | null = null
 
   constructor(private readonly deps: BehaviorTrackerDeps) {
     this.sender = new BatchSender({
@@ -95,16 +98,11 @@ export class BehaviorTracker {
     })
     // 离场生命周期（与 transportData 主通道同语义，§3.3 P1）：hidden/pagehide →
     // 立即 beacon 排空缓冲（此前无绑定，缓冲事件在关页时随 5s 定时器一起丢失）；
-    // visible/pageshow → 恢复缓冲。监听器随实例存续，不做移除（一页一 client，
-    // destroy 后同页重建不支持——与主通道边界声明一致）。
-    if (typeof window !== 'undefined' && typeof document !== 'undefined') {
-      window.addEventListener('pagehide', () => this.sender.markLeaving())
-      window.addEventListener('pageshow', () => this.sender.markActive())
-      document.addEventListener('visibilitychange', () => {
-        if (document.visibilityState === 'hidden') this.sender.markLeaving()
-        else this.sender.markActive()
-      })
-    }
+    // visible/pageshow → 恢复缓冲。destroy 时摘除。
+    this.detachLifecycle = bindChannelLifecycle(
+      () => this.sender.markLeaving(),
+      () => this.sender.markActive()
+    )
   }
 
   /** 入队一条 behavior 事件（disabled / consent 门控 + 按域采样 + 防风暴 + LIMITS 对齐） */
@@ -183,9 +181,12 @@ export class BehaviorTracker {
     this.sender.markActive()
   }
 
+  /** 销毁行为通道：丢弃缓冲、停掉重试、摘掉 online 与离场监听——销毁后不再有任何发送行为 */
   destroy(): void {
     this.destroyed = true
     this.sender.destroy()
+    this.detachLifecycle?.()
+    this.detachLifecycle = null
   }
 }
 
