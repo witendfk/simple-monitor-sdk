@@ -4,8 +4,12 @@ import { ErrorTypes, EventTypes, ReportDataType } from '@simple-monitor/types'
 /**
  * generate error unique Id
  *
- * 指纹取舍（docs/SPEC.md 指纹规格）：SDK 侧为 message 级 hash——目的是流量去重防刷屏，
- * 不含堆栈/行列；分析精度由服务端 fingerprint（含首帧位置）负责。两层分工。
+ * 指纹取舍（docs/SPEC.md 指纹规格）：SDK 侧的键决定「流量去重防刷屏」的粒度——
+ *  - JS 类错误（含框架错误）：type + name + message + 顶层帧位置。同一句报错在不同代码点抛出
+ *    是不同的错误，各占各的去重预算；没有堆栈时（跨域脚本的 Script error.）退回 message 级。
+ *  - 手动日志：tag + type + name + 归一后的 message。数字段换成占位符，同一个日志点刷出来的
+ *    动态消息共用预算，文案不同的日志点各算各的。
+ * 分析精度由服务端 fingerprint（含首帧位置）负责。两层分工。
  *
  * @param data 错误上报数据
  * @param apikey 项目标识（隔离不同项目的去重计数）
@@ -30,10 +34,16 @@ export function createErrorId(
     case ErrorTypes.JAVASCRIPT_ERROR:
     case ErrorTypes.VUE_ERROR:
     case ErrorTypes.REACT_ERROR:
-      idStr = (data.type ?? '') + (data.name ?? '') + (data.message ?? '') + apikey
+      idStr =
+        (data.type ?? '') + (data.name ?? '') + (data.message ?? '') + topLevelFrame(data) + apikey
       break
     case ErrorTypes.LOG_ERROR:
-      idStr = (data.customTag ?? '') + (data.type ?? '') + (data.name ?? '') + apikey
+      idStr =
+        (data.customTag ?? '') +
+        (data.type ?? '') +
+        (data.name ?? '') +
+        normalizeLogMessage(data.message ?? '') +
+        apikey
       break
     case ErrorTypes.PROMISE_ERROR:
       idStr = generatePromiseErrorId(data, apikey)
@@ -49,6 +59,27 @@ export function createErrorId(
   incDedupCount(id)
 
   return id
+}
+
+/**
+ * 顶层帧的位置：规范化后的 url + 行 + 列（与服务端指纹取首帧位置同口径）。
+ * 没有可用堆栈时为空串——键退回 message 级。
+ */
+function topLevelFrame(data: ReportDataType): string {
+  const frame: unknown = Array.isArray(data.stack) ? data.stack[0] : undefined
+  if (!frame || typeof frame !== 'object') return ''
+  const { url, line, column } = frame as { url?: unknown; line?: unknown; column?: unknown }
+  if (typeof url !== 'string' || url === '') return ''
+  return `${getRealPath(url)}:${line ?? ''}:${column ?? ''}`
+}
+
+/**
+ * 手动日志的 message 归一：数字段换成 {n}。
+ * 日志的 message 常带动态内容（订单号、耗时、用户 id），按原文去重等于不去重；不带上 message
+ * 又会让所有不带 tag 的日志共用一份预算（C-25：整个会话只能发出前两条）。
+ */
+function normalizeLogMessage(message: string): string {
+  return message.replace(/\d+/g, '{n}')
 }
 
 /**

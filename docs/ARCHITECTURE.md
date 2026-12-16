@@ -56,7 +56,7 @@ types / shared（契约） → utils（AOP replaceOld、微任务队列、mask �
 
 **性能**：PerformanceObserver（buffered + firstHiddenTime 过滤）→ web-performance MetricsStore → reportCallback（普通 rIC / 紧急同步）→ web 门面转 core 传输（不去重；门面把 IMetrics 的 value / score / detail 原样交 core，对象型主值的指标保持扁平——2026-12-15 前只传 value，全指标评分与长任务三档在门面形态下丢失）。批量形态（门面默认）的离场上报是编排层的一次 flush：先跑各指标登记的定稿器（CLS / LCP / INP / LongTask / FPS / RT 终值入库），再取走尚未上报的指标紧急上报——按指标记已报，来回切标签不重报、晚采到的不丢（2026-12-15；此前指标各自监听 hidden 且与 flush 的先后取决于注册顺序，关标签同批重复 4 次、INP 终值丢失）。
 
-**行为**：browser 采集升格（PV/停留/曝光/data-track）+ core `track()/time()` → BehaviorTracker（按域采样 + 独立信封组 + 离场生命周期：hidden/pagehide → 立即 beacon 排空，visible/pageshow → 恢复缓冲）→ 独立于 error/perf 主通道发送。行为/API 信封出口与主通道同一套脱敏（PV/成功 API URL 剥 query + maskDeep）；成功 API 不占行为采集预算（2026-10-10）。
+**行为**：browser 采集升格（PV/停留/曝光/data-track）+ core `track()/time()` → BehaviorTracker（按会话采样：对 sessionId 分桶，track / api 各自决定 + 独立信封组 + 离场生命周期：hidden/pagehide → 立即 beacon 排空，visible/pageshow → 恢复缓冲）→ 独立于 error/perf 主通道发送。行为/API 信封出口与主通道同一套脱敏（PV/成功 API URL 剥 query + maskDeep）；成功 API 不占行为采集预算（2026-10-10）。
 
 ### 2.3 已验证的正确设计（重构/演进时保留）
 

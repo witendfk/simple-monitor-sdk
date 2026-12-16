@@ -108,7 +108,7 @@ init({ dsn, apikey }) // 这段时间的错误按发生时刻补报
 | HTTP | xhr / fetch 包装 | `FETCH_ERROR`（5xx / status 0；2xx 只进面包屑） |
 | 资源 | img/script/link `error` | `RESOURCE_ERROR` |
 
-同错误自动去重（`maxDuplicateCount`，默认 2 次）。SDK 自身上报地址在 XHR/fetch 双通道均被识别并跳过（防自循环）。
+同错误自动去重（`maxDuplicateCount`，默认 2 次）：JS 错误按「message + 出错位置」算同一个错误，手动日志按「tag + message」算。SDK 自身上报地址在 XHR/fetch 双通道均被识别并跳过（防自循环）。
 
 ### 性能监控（默认开）
 

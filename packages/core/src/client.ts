@@ -26,7 +26,6 @@ import {
   type CaptureHint,
 } from './external'
 import { logger, setPrivacyMaskEnabled } from '@simple-monitor/utils'
-import { SDK_NAME, SDK_VERSION } from '@simple-monitor/shared'
 
 /** flush() 的默认等待上限：盖住完整退避阶梯（0.5s + 1s + 2s），请求快速失败时约 4 秒内出结果 */
 const FLUSH_TIMEOUT_MS = 5000
@@ -76,19 +75,10 @@ export class MonitorClient {
       isConsentGranted: () => !this.options.requireConsent || this.consentGranted,
       isDisabled: () => this.options.disabled,
       getDsn: () => this.transport.trackDsn,
-      getContext: () => ({
-        apiKey: this.transport.apikey,
-        release: this.transport.release,
-        env: this.transport.env,
-        // 与错误/性能信封同源：两条通道报的 SDK 名称与版本必须一致，否则按版本做的发版回归分析失真
-        sdkName: SDK_NAME,
-        sdkVersion: SDK_VERSION,
-        sessionId: this.session.getSessionId(),
-        trackerId: this.session.getTrackerId(),
-        page: typeof location !== 'undefined' ? location.pathname : '',
-        viewId: this.viewId,
-        deviceInfo: this.transport.deviceInfo,
-      }),
+      // 与错误/性能信封共用同一个基座（H-07）：trackerId 钩子、page 清洗、SDK 版本、用户身份
+      // 只有一处口径，两条通道不会再各自漂
+      getContext: () => this.transport.envelopeBase(),
+      getSessionId: () => this.session.getSessionId(),
       getTrackSampleRate: () => this.options.trackSampleRate,
       getApiSampleRate: () => this.options.apiSampleRate,
       getTags: () => this.tags,

@@ -84,7 +84,7 @@ getDefaultMonitorClient().breadcrumb.getStack()
 
 ### 错误去重（`errorId`）
 
-- `createErrorId(data, apikey)` — 基于错误指纹生成 errorId（用于去重，受 `maxDuplicateCount` 控制）。
+- `createErrorId(data, apikey)` — 基于去重键生成 errorId（用于去重，受 `maxDuplicateCount` 控制）。键的口径：JS 类错误（含框架错误、`captureException`）= type + name + message + 顶层帧位置（url 归一后的 `path:line:column`；没有堆栈时退回 message 级）；手动日志（`log` / `captureMessage`）= tag + type + name + 归一后的 message（数字段换成占位符，同一个日志点的动态消息共用预算）。
 - `clearDedup()` — 清空去重状态（内存计数 + sessionStorage；仅测试与重置场景使用）。
 - `getRealPath(url)` — 规范化 URL（去 hash / 去查询），用于指纹稳定。
 - `hashCode(str)` — 字符串哈希。

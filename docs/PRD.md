@@ -10,7 +10,7 @@
 
 **自研采集层的完整前端监控产品**（Real User Monitoring）：SDK（错误 + 性能 + 行为 + 可靠传输 + 合规）+ 服务端平台（接入 / 存储 / 聚合 / 看板 / 告警 / SourceMap 符号化 / AI 诊断）。专注 Web 应用，通过自动采集与聚合分析，实时掌握真实用户体验、快速定位线上问题。
 
-差异化定位：采集层全部自研（不依赖 Sentry/web-vitals 官方库，以官方库为一致性 oracle），本地零依赖即可起步（Memory 双形态），传输可靠性与隐私合规为一等需求。
+差异化定位：采集层全部自研（不依赖商用监控 SDK 与官方 web-vitals 库，以官方库为一致性 oracle），本地零依赖即可起步（Memory 双形态），传输可靠性与隐私合规为一等需求。
 
 演进三档（当前聚焦 Web 的 A 档；对外使用指南待功能与发布流程稳定后补）：
 
@@ -69,7 +69,7 @@
 | **HTTP 请求异常**      | 4xx/5xx/网络错误，附 method/url/status/elapsedTime/traceId；响应体安全采样（2048 截断 + 脱敏；克隆体与原响应同寿命）        | ✅                            |
 | **框架错误**           | Vue errorHandler / React ErrorBoundary，组件名解析（React 18 兼容）                                                         | ✅                            |
 | **白屏检测**           | load 后 2 秒 16 点视口采样（elementsFromPoint），命中全空判定白屏 → 独立错误事件；init 晚于 load 时从 init 起算                                  | ✅                            |
-| **指纹与去重**         | SDK 侧 message 级 errorId 流量去重；服务端 fingerprint（type+message+堆栈首帧 url:line:col）分组，流量粗/分析细             | ✅                            |
+| **指纹与去重**         | SDK errorId 去重（JS 类 = message + 出错位置）；服务端 fingerprint（type+message+堆栈首帧 url:line:col）分组，流量粗/分析细 | ✅                            |
 | **错误分组与发版回归** | 服务端按 fingerprint 聚合 count/firstSeen/lastSeen、记录 releases；按 release 过滤与 isNewInRelease 徽标尚未在查询 API 生效 | ✅ 分组；🚧 M8 发版过滤与徽标 |
 | **SourceMap 符号化**   | 构建后 CLI 上传（release+URL 精确/后缀匹配），错误堆栈还原为源码位置                                                        | ✅ ⚠️ 工件内存态、重启丢失（M7.5 P1 收口） |
 | **手动上报 API**       | captureException / captureMessage                                                                                           | 🚧（M8 前小切片）             |
@@ -131,7 +131,7 @@
 | **全埋点升格**    | PV/停留时长/曝光从面包屑升格为一等行为事件；面包屑继续承担错误上下文                                                                                    | ✅                                                 |
 | **声明式埋点**    | data-track（点击 + form submit capture 委托）/ data-expose（曝光）                                                                                      | ✅                                                 |
 | **曝光有效性**    | IntersectionObserver + 停留 ≥500ms + 同 selector 1s 节流 + 每 view 去重                                                                                 | ✅                                                 |
-| **按域采样**      | 错误 100% 不采样；行为 trackSampleRate / 成功请求 apiSampleRate 独立配置                                                                                | ✅                                                 |
+| **按域采样**      | 错误 100% 不采样；行为 trackSampleRate / 成功请求 apiSampleRate 独立配置，按会话决定（整段采或不采）                                                    | ✅                                                 |
 | **防风暴 LIMITS** | name ≤128 / props ≤2KB 且键数 ≤32；单会话行为采集预算 500 条（仅计行为事件），到限丢新事件；待发送缓冲超限丢最旧；成功 API 不占行为预算，只受独立采样与发送缓冲上限约束 | ✅（2026-10-10 对齐声明式入口与预算口径）          |
 | **旧端兼容**      | 行为/api 固定独立信封组，旧服务端 4xx 只丢行为组，错误/性能主通道不受影响                                                                               | ✅                                                 |
 | **埋点分析**      | 事件浏览器 / 漏斗（windowFunnel）/ N 日留存（retention，按 trackerId）                                                                                  | 🚧 M9                                              |

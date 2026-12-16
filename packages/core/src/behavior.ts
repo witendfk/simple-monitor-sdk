@@ -3,7 +3,8 @@
  *
  * 职责：behavior / api 事件的入队、按域采样、防风暴与独立发送。
  *  - 独立 BatchSender 实例：行为信封不与 error/perf 混组（ADR-8 兼容双保险）；
- *  - 采样：trackSampleRate（行为域）/ apiSampleRate（成功请求明细），错误主通道不受影响；
+ *  - 采样：trackSampleRate（行为域）/ apiSampleRate（成功请求明细）按会话决定（sampling.ts），
+ *    错误主通道不受影响；
  *  - 防风暴：单会话 behavior 事件上限（LIMITS.maxBehaviorPerSession，超出静默丢弃）；
  *    track props 键数/序列化体积截断（LIMITS.trackPropsKeys / trackPropsBytes）。
  *
@@ -16,12 +17,15 @@ import { logger } from '@simple-monitor/utils'
 import { BatchSender } from './batchSender'
 import { bindChannelLifecycle } from './lifecycle'
 import { buildBehaviorEnvelope, type BehaviorEnvelopeContext } from './behaviorEnvelope'
+import { isSessionSampled } from './sampling'
 
 export interface BehaviorTrackerDeps {
   /** 发送 dsn 取值器（惰性：bindOptions 后才有 trackDsn） */
   readonly getDsn: () => string
   /** 信封上下文取值器（session/options/viewId/device 惰性求值） */
   readonly getContext: () => BehaviorEnvelopeContext
+  /** 会话 id 取值器：采样按会话决定（H-04） */
+  readonly getSessionId: () => string
   /** 行为域采样率取值器（options.trackSampleRate） */
   readonly getTrackSampleRate: () => number
   /** 成功请求采样率取值器（options.apiSampleRate） */
@@ -32,10 +36,6 @@ export interface BehaviorTrackerDeps {
   readonly isDisabled?: () => boolean
   /** 全局属性取值器（setTag → track 事件级 tags，分析维度用） */
   readonly getTags?: () => Record<string, string>
-}
-
-function roll(rate: number): boolean {
-  return Math.random() < rate
 }
 
 /**
@@ -117,7 +117,8 @@ export class BehaviorTracker {
       )
       return
     }
-    if (!roll(this.deps.getTrackSampleRate())) return
+    // 会话级采样（H-04）：同一会话要么整段采、要么整段不采，漏斗 / 路径这类需要连续性的分析不被砍半
+    if (!isSessionSampled(this.deps.getSessionId(), 'track', this.deps.getTrackSampleRate())) return
     // 声明式入口（data-track-props）与代码埋点在此统一对齐 LIMITS（§3.3 P2）：
     // name ≤128 / props 键数 ≤32 / 序列化 ≤2KB——超限丢 props 而非整包拒绝
     const normalized =
@@ -140,7 +141,7 @@ export class BehaviorTracker {
       logger.debug(`[consent] 未授予，拦截 api 明细: ${api.method} ${api.url}`)
       return
     }
-    if (!roll(this.deps.getApiSampleRate())) return
+    if (!isSessionSampled(this.deps.getSessionId(), 'api', this.deps.getApiSampleRate())) return
     this.enqueue({ kind: 'api', api })
   }
 

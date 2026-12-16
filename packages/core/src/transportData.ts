@@ -33,7 +33,7 @@ import {
 import { createErrorId } from './errorId'
 import { isManualCapture } from './manualCapture'
 import { SDK_VERSION, SDK_NAME } from '@simple-monitor/shared'
-import { toErrorEvent, toPerfEvent, buildEnvelope } from './envelope'
+import { toErrorEvent, toPerfEvent, buildEnvelope, type EnvelopeContext } from './envelope'
 import { BatchSender } from './batchSender'
 import { SessionManager } from './session'
 import type { ClientOptions } from './options'
@@ -143,24 +143,29 @@ export class TransportData implements ITransportData {
       }
     }
     if (events.length === 0) return null
-    const envelope = buildEnvelope(
-      {
-        apiKey: this.apikey,
-        release: this.release,
-        env: this.env,
-        sdkName: SDK_NAME,
-        sdkVersion: SDK_VERSION,
-        sessionId: this.session.getSessionId(),
-        trackerId: String(this.getTrackerId()),
-        page: sanitizePageUrl(_global?.location?.href ?? ''),
-        viewId: this.getViewId() || undefined,
-        deviceInfo: this.deviceInfo,
-        user: this.getUser(),
-        tags: this.getTags(),
-      },
-      events
-    )
-    return { dsn: payloads[0].dsn, envelope }
+    return { dsn: payloads[0].dsn, envelope: buildEnvelope(this.envelopeBase(), events) }
+  }
+
+  /**
+   * 两类信封共用的基座（H-07）：项目与发布标识、SDK 标识、会话与设备身份、页面、视图、用户与全局标签。
+   * 错误/性能信封与行为/api 信封都从这里取——trackerId 钩子、page 清洗、版本号只有一处口径。
+   * 调用时刻求值：trackerId 钩子、用户身份、页面都可能在这批事件入队之后变化，以发送时刻为准。
+   */
+  envelopeBase(): EnvelopeContext {
+    return {
+      apiKey: this.apikey,
+      release: this.release,
+      env: this.env,
+      sdkName: SDK_NAME,
+      sdkVersion: SDK_VERSION,
+      sessionId: this.session.getSessionId(),
+      trackerId: String(this.getTrackerId()),
+      page: sanitizePageUrl(_global?.location?.href ?? ''),
+      viewId: this.getViewId() || undefined,
+      deviceInfo: this.deviceInfo,
+      user: this.getUser(),
+      tags: this.getTags(),
+    }
   }
 
   /**

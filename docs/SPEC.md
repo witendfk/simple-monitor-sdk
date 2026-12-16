@@ -12,7 +12,7 @@
 | --------------------- | ----------------------------------------------------------------- |
 | 信封（Envelope）      | 批量上报传输单元，一条信封含多条事件                              |
 | Event（kind）         | 事件判别联合：`error` / `perf` / `replay` / `behavior` / `api`    |
-| errorId               | SDK 侧 message 级 hash，流量去重防刷屏                            |
+| errorId               | SDK 侧去重键 hash（JS 类 = message + 顶层帧位置），防刷屏         |
 | fingerprint           | 服务端 hash（type + message + 堆栈首帧 url:line:col），分析分组用 |
 | sessionId / trackerId | sessionStorage 级会话 / localStorage 级设备标识                   |
 | viewId                | SPA 路由级标识，采集时刻打标                                      |
@@ -73,6 +73,8 @@ zod schema 为单一事实来源，TS 类型由 zod 推导；SDK 发送端（生
 }
 ```
 
+错误/性能信封与行为/api 信封共用同一份基座（`TransportData.envelopeBase()`）：`auth.sdk.version` 构建期从包版本注入（十包版本由用例锁住一致）；`session.trackerId` 经 `backTrackerId` 钩子；`context.page` 经 `sanitizePageUrl`（origin + pathname，不带 query / hash）；`context.user` / `tags` 对两类信封同样生效。✅（2026-12-16）
+
 ### 3.2 事件判别联合
 
 ```ts
@@ -111,8 +113,8 @@ zod schema 为单一事实来源，TS 类型由 zod 推导；SDK 发送端（生
 
 ### 3.4 三份规格
 
-1. **指纹分工**：SDK errorId = message 级 hash（流量去重，`maxDuplicateCount` 兜底）；服务端 fingerprint = (type + message + 堆栈首帧 url:line:col) hash。流量侧粗、分析侧细。
-2. **采样**：错误 100% 不采样；perf 按 `sampleRate`、行为按 `trackSampleRate`、成功请求按 `apiSampleRate`（默认 0.1）在采集层过滤（省流量也省内存）。
+1. **指纹分工**：SDK errorId 是流量去重的键（`maxDuplicateCount` 兜底，默认每个键 2 次）。JS 类错误（含框架错误）的键 = type + name + message + 顶层帧位置（url 归一后的 `path:line:column`，数字路径段视为同一位置；没有堆栈时退回 message 级）——同一句报错在不同代码点抛出各占各的预算；手动日志的键 = tag + type + name + 归一后的 message（数字段换成占位符，同一个日志点的动态消息共用预算）。服务端 fingerprint = (type + message + 堆栈首帧 url:line:col) hash，用于分析分组。✅（SDK 侧键的口径，2026-12-16）
+2. **采样**：错误 100% 不采样；perf 按 `sampleRate` 逐事件过滤；行为按 `trackSampleRate`、成功请求按 `apiSampleRate`（默认 0.1）**按会话**决定——对 sessionId 做哈希得到桶位，同一会话整段采或整段不采（页面刷新、SDK 重新 init 都不变），track 与 api 各自分桶。✅（会话级，2026-12-16）
 3. **隐私目标**：默认脱敏（手机号/身份证/卡号/凭证/JWT → `[phone]` 等分类替换）+ 全字段截断；错误/性能与行为/API 信封均在出口兜底，服务端独立二次脱敏；`enablePrivacyMask` 默认开。出口兜底（`maskDeep`：标识键保留、凭证键下字符串/数值/数组整值遮蔽、时间戳区间的数值保留、先 mask 后截断、幂等）与 ingest 二次脱敏已落地（2026-10-10，PV/成功 API URL 剥 query）；声明式属性出口脱敏 + 采集端 LIMITS（键数/序列化体积）均已对齐。2026-12-15 口径修正：凭证键按「键名以凭证片段结尾」匹配（`apikey`、`access_token`、`session`、`cookie`、驼峰复合键均命中），文本侧支持 JSON 引号形态（`"password":"x"`），`@ : = % ! ,` 不再截断凭证值，Date/Map/Set/Error 出口降级为可读形态（[SDK-BEST-PRACTICE](./tasks/SDK-BEST-PRACTICE.md) C-01/02/03/12）。同日 PV url 的出口策略改为保留 hash 路由（`/app#/list` 是 SPA 的页面身份），剥掉路径 query 与路由自己的 query，页内锚点不保留；服务端 ingest 同一策略（C-18）。
 
 ### 3.5 版本演进纪律
@@ -168,5 +170,5 @@ zod schema 为单一事实来源，TS 类型由 zod 推导；SDK 发送端（生
 - fetch 自循环：XHR/fetch 双通道均识别 SDK 自身上报地址并跳过。✅
 - 慢查询/物化视图仅 ClickHouse 形态有效；Memory 形态为简化实现。当前两种形态的行为/API 明细及错误重复计数尚不等价，修复任务见 CURRENT。
 - fetch 响应采样对无 `Content-Length` 的文本响应有界读取（最多采 4096 字节即断开克隆流，出样截断 2048 字符），采集内存不随正文持续增长；业务对原响应的读取不受影响。
-- `dd.tracking` 类第三方 Cookie / 跨子域 trackerId 合并：未做。
+- 第三方 Cookie / 跨子域 trackerId 合并：未做。
 - 其余开放风险与待办见 [tasks/CURRENT.md](./tasks/CURRENT.md)。

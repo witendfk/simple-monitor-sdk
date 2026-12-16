@@ -25,6 +25,7 @@ function makeTracker(): BehaviorTracker {
       page: '/orders',
       viewId: '/orders',
     }),
+    getSessionId: () => 's', // 采样按会话决定（H-04）
     getTrackSampleRate: () => 1,
     getApiSampleRate: () => 1,
   })

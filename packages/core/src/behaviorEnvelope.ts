@@ -13,6 +13,7 @@ import type {
 import type { DeviceInfo } from '@simple-monitor/types'
 import { PROTOCOL_VERSION, PROTOCOL_VERSION as PV } from '@simple-monitor/protocol'
 import { maskDeep, stripPageViewUrl, stripUrlQuery } from '@simple-monitor/utils'
+import type { EnvelopeContext } from './envelope'
 
 /**
  * 行为/api 事件的出口隐私清洗（协议出口兜底，三入口之外的第 4-5 隐私入口）：
@@ -44,19 +45,11 @@ function sanitizeEgress(
   return maskDeep(cleaned) as MonitorEvent[]
 }
 
-/** 行为信封上下文（与 EnvelopeContext 同源，由 TransportData/MonitorClient 提供） */
-export interface BehaviorEnvelopeContext {
-  apiKey: string
-  release?: string
-  env?: string
-  sdkName: string
-  sdkVersion: string
-  sessionId: string
-  trackerId: string
-  page: string
-  viewId?: string
-  deviceInfo?: DeviceInfo
-}
+/**
+ * 行为信封上下文：与错误/性能信封是同一份基座（TransportData.envelopeBase），不另立形状。
+ * 曾经各写一份，结果 trackerId 钩子不生效、page 不清洗、用户身份不上报（H-07）。
+ */
+export type BehaviorEnvelopeContext = EnvelopeContext
 
 /** 设备快照（与 envelope.toDeviceSnapshot 同规则，此处独立避免循环耦合） */
 function deviceSnapshot(deviceInfo?: DeviceInfo): Record<string, string> | undefined {
@@ -90,6 +83,9 @@ export function buildBehaviorEnvelope(
       page: ctx.page,
       viewId: ctx.viewId,
       device: deviceSnapshot(ctx.deviceInfo),
+      // 与主信封一致：setUser / setTag 对行为信封同样生效
+      user: ctx.user,
+      tags: ctx.tags,
     },
     events,
   }

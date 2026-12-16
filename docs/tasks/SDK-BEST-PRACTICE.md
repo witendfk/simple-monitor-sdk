@@ -70,6 +70,9 @@
 - **独占文件**：打原生补丁的用例（fetch、XHR、console、history）和性能编排用例各自独占一个测试文件。补丁包装绑定 init 时刻的引用；`WebVitals` 有模块级状态和永久监听。
 - **假时钟**：`vi.useFakeTimers()` 配 `await vi.advanceTimersByTimeAsync(5000)`，既推时钟又冲刷微任务。
 - **状态复位**：`clearDedup()`（错误去重）；`resetDefaultMonitorClient()` 加 `delete globalThis.__Monitor__init__`（门面）；`__resetInstrumentationForTest()` 与 `__resetBehaviorsForTest()`（browser 包）。
+- **去重键**（`createErrorId`，会话级）：JS 类错误 = message + 顶层帧位置，手动日志 = tag + 归一后的 message。同一个文件里反复上报时，要么 tag 和消息都不同，要么每条用例后 `clearDedup()`——同一个 tag 连用第三次起会被去重，后面的用例发不出信封。
+- **别用 spy 替换 `transport.send` 来验证管道里的行为**：去重、过滤、采样都在它里面，spy 掉等于没测。要看「最后发出了什么」，从 fetch 桩里读信封（错误消息在 `events[].error.message`）。
+- **用例里「找一个满足条件的样本」的搜索要带上限**：实现退化时条件可能永远不成立，无界循环会让 vitest 挂死而不是报失败。
 - **关标签的事件顺序**（Chrome）：`visibilitychange(hidden)` → `pagehide` → `beforeunload` → `unload`。
 - **测试文件不在任何 typecheck 范围**（根 `tsconfig.json` 排除了测试），类型错误不会被门禁拦，写完至少跑一次 vitest。
 
@@ -559,6 +562,14 @@ describe('P7 协议契约', () => {
   - 没动：`readBoundedSample` 取消采样分支后不释放读锁（undici 对未关闭流的克隆体 `cancel()` 不 resolve，等待会挂住采集链）。克隆体被原响应持有后，这把锁没有副作用。
   - 体积：只含本项的提交单独构建，browser 7161 → 7210 B（+49 B），仍在当时的限值 7312 内；限值随 L-04 / L-06 一并重定（见 S-05 第四次显式上调）。
 
+- [x] **C-25 手动日志的去重键不含 message**（实测；做批 3 的 H-01 时读到同一个函数发现，不在原清单）
+  - 位置：`packages/core/src/errorId.ts`（`LOG_ERROR` 分支）
+  - 问题：键是 `customTag + type + name`。不带 tag 的 `captureMessage('A')`、`('B')`、`('C')` 共用一份预算：整个会话只能发出前两条，第三条起不管内容是什么都被当成重复丢掉。实测：三条不同消息，wire 上只有两条。
+  - 修复：键带上归一后的 message——数字段换成 `{n}`。不归一的话，同一个日志点刷出来的动态消息（订单号、耗时各不相同）每条都有独立预算，防刷屏失效；不带 message 就是上面的缺陷。
+  - 验收（P3）：不带 tag 的三条不同消息三条都上报；同一条消息刷屏只报 2 次；只差数字的三条消息只报 2 次。
+  - 结果（2026-12-16）：验收全绿。用例 `test/core/logDedupKey.test.ts`（3 条，后两条是回归锁）。变异核对：键带原文不归一 1 条红；键不含 message 1 条红。
+  - 第一次探针写错了：用 spy 替换了 `transport.send`，去重就在它里面，等于没测到（看到三条都「到达」）。从 fetch 桩里数信封事件才看得到。
+
 ### 5.2 批 2：传输与生命周期
 
 补齐「不丢」的最后几块。
@@ -637,11 +648,13 @@ describe('P7 协议契约', () => {
 
 协议改动在这一批一次做完。
 
-- [ ] **H-01 去重键不看出错位置**（对行）
+- [x] **H-01 去重键不看出错位置**（对行）
   - 位置：`packages/core/src/errorId.ts:33`
   - 问题：JS 错误的去重键只用 `type + name + message`。同一句报错在三个不同代码点抛出，整个会话总共只报 2 次。
   - 修复：键加规范化后的顶层帧位置（`getRealPath(url):line:column`）。
   - 验收（P1，仿 `test/core/errorId.test.ts`）：同 message 不同 `stack[0].url` 的两条数据各自能创建 2 次、第 3 次为 `null`；`/users/1/a.js` 与 `/users/2/a.js` 视为同一位置。
+  - 结果（2026-12-16）：验收全绿。用例 `test/core/errorIdLocation.test.ts`（5 条，含两条回归锁：数字路径段归一后合计 2 次、没有堆栈时退回 message 级）。变异核对：去掉键里的位置，3 条红。范围是 JS / Vue / React 三类（含 `captureException`）；没有堆栈时位置部分为空串，键退回 message 级。
+  - 顺带查出的同类缺陷见 C-25（手动日志的去重键不含 message）。
 - [ ] **H-02 丢弃计数回传**（对行）
   - 问题：去重、过滤、采样、溢出的丢弃只有 `logger.warn`，没有账本。
   - 修复：协议加性扩展 `kind: 'report'` 事件，按「事件类型 × 丢弃原因」计数，随下一个成功信封或离场 beacon 带上。原因至少五种：`dedup`、`sample`、`filter`、`queue_overflow`、`offline_expired`。
@@ -649,22 +662,34 @@ describe('P7 协议契约', () => {
 - [ ] **H-03 采样率随数据上报**（对行）
   - 位置：`packages/protocol/src/schema.ts`（context 无采样率字段）
   - 验收（P3 + P7）：`sampleRate: 0.5, apiSampleRate: 0.1, trackSampleRate: 1`，信封 context 里的采样率字段等于这三个值，服务端 `normalizeEnvelope` 保留。字段名先写进 SPEC。
-- [ ] **H-04 session 级采样**（对行）
+- [x] **H-04 session 级采样**（对行）
   - 位置：`packages/core/src/behavior.ts:35`（逐事件随机）
   - 修复：对 sessionId 做一次哈希决定整会话采不采。
   - 验收（P3）：桩住随机源，`trackSampleRate: 0.5` 下同一会话 `track()` 1000 次，要么全不采，要么采到会话上限。
-- [ ] **H-05 `sdkVersion` 恒为 `0.0.1`**（实测）
+  - 结果（2026-12-16）：验收全绿。用例 `test/core/sessionSampling.test.ts`（6 条）。修复前实测：标成「未采中」的会话 1000 次里采了 494 次，标成「采中」的会话 400 次里只采了 208 次。
+  - 没有按验收里写的「桩住随机源」做，改成了 sessionId 的纯函数（`packages/core/src/sampling.ts`）：桶位 = hash(`域:sessionId`) 归一到 [0, 1)，小于采样率的会话整段采。不掷骰子、不存状态，页面刷新、SDK 重新 init 都不变——会话是 sessionStorage 级的、跨刷新延续，「第一次用时掷一次并记住」做不到跨刷新一致。track 与 api 各自分桶，两个采样率互不牵连。
+  - 写用例时抓到自己的缺陷：直接拿现成的 `hashCode` 当桶位，对 UUID 没问题，对带前缀的顺序 id 严重偏斜（实测 2 万个 `track:sess-N` 在 0.1 下只有 4.5% 落桶；`track:1`、`track:2`… 在 0.5 下 100% 落桶；长同前缀 id 0%）。加上 murmur3 的 finalize（雪崩混合）之后，四种 id 形态在 0.5 / 0.1 下都落在 ±0.5% 内。桶位均匀性有用例锁着。
+  - 范围只是行为域：perf 的 `sampleRate` 仍逐事件（SPEC 的采样规格如此），没有动。
+  - 变异核对：退回逐事件随机 4 条红、不做雪崩混合 1 条红、分桶不区分域 1 条红。
+  - 用例里的「找一个满足条件的会话」搜索必须带上限：写第一版时是无界循环，「分桶不区分域」那个变异让它永远找不到结果，整个 vitest 挂死。
+- [x] **H-05 `sdkVersion` 恒为 `0.0.1`**（实测）
   - 位置：`packages/shared/src/constants.ts:16-18`（注释说构建期替换，没有任何替换）；`packages/core/src/client.ts:77-81` 硬编码 `'0.1.0'`。
   - 修复：构建期注入包版本。
   - 验收（P3）：主通道信封 `auth.sdk.version` 等于 `packages/core/package.json` 的 `version`；行为信封同值。
+  - 结果（2026-12-16）：验收全绿，用例在 `test/core/envelopeBase.test.ts`。现状与记录时不同：源码常量已经是 `0.1.0`、两条信封同源，十包版本也都是 `0.1.0`——这条现在的问题不是值错，而是靠手工同步。做成了防漂移：`shared/tsup.config.ts` 用 `define` 把 `__SDK_VERSION__` 替换成 `shared/package.json` 的 `version`（构建后核对过产物：`SDK_VERSION = "0.1.0"`，没有残留标识符）；源码直接运行时回落到字面量，回落值与十包版本各有用例锁着。这三条锁用例在现状下就是绿的，没有「先红」。
+  - 十包各自独立版本（changesets 没设 fixed 组）：「任意一个包的版本就是上报的 SDK 版本」靠用例锁住，没有改 changesets 配置——那是发包策略，单独决定。
 - [ ] **H-06 协议加 `handled` 与 `mechanism`**（对行）
   - 位置：`packages/core/src/external.ts:22-26`（`CaptureHint` 只有 `level` 和 `tag`）
   - 验收（P3 + P7）：`client.captureException()` 上报 `mechanism: 'manual'`、`handled: true`；window `error` 事件是 `'onerror'`、`false`；`unhandledrejection` 是 `'onunhandledrejection'`、`false`。
-- [ ] **H-07 行为信封与主信封基座不一致**（实测）
+- [x] **H-07 行为信封与主信封基座不一致**（实测）
   - 位置：`packages/core/src/client.ts:77-81` 对比 `packages/core/src/transportData.ts:151-155`
   - 问题：行为域的 trackerId 不走 `backTrackerId` 钩子，`page` 不清洗，版本号另一套。
   - 修复：抽一个共享的基座函数。
   - 验收（P3）：`backTrackerId: () => 'user-42'` 时两类信封的 `session.trackerId` 都是 `'user-42'`；`page` 都经过 `sanitizePageUrl`。
+  - 结果（2026-12-16）：验收全绿。用例 `test/core/envelopeBase.test.ts`（H-07 段 3 条）。基座是 `TransportData.envelopeBase()`，行为信封的上下文类型直接用它（`BehaviorEnvelopeContext = EnvelopeContext`），不再另立形状。变异核对：不走钩子 / page 不清洗 / 不带 user 与 tags，各 1 条红。
+  - 修复前实测：行为信封的 `trackerId` 是会话自己的 UUID（钩子返回的 `'user-42'` 只出现在主信封）；`page` 是 `location.pathname`（`/profile`，主信封是 `http://localhost:3000/profile`）。
+  - 清单没写、同根因一并修的：行为信封原来不带 `context.user` / `context.tags`——`setUser` / `setTag` 只对主信封生效，与 README「随后续全部信封上报」不符。基座共用后自然一致。
+  - wire 上的变化：行为/api 信封的 `context.page` 从相对路径变成与主信封相同的绝对地址（origin + pathname）。
 
 ### 5.4 批 4：诊断力
 
@@ -735,6 +760,7 @@ describe('P7 协议契约', () => {
   - core 这次涨 1522 B，查清了构成：用 HEAD 版本的实际构建逐段比对，变动都在本次改动的文件里（client / batchSender / transportData / behavior / external / index），其余段不变。**构建产物不剥离注释**——`dist/index.mjs` 里能直接搜到源码的文档注释；把当前产物里的注释去掉再压，core 是 24178 → 16376 B，注释占 32%（7802 B）。这次新增的是公共 API `flush` 的文档注释，加上把发送结果贯通四层的代码；两者各占多少没有单独量（要再构建一次 HEAD 版本），按改动行各自压缩量估算，注释约占四分之三。中途把增长归因给「`async` 被降级成生成器」，把新写的 `async` 改成 Promise 链后体积没变——target 是 es2020，`async` 原生输出，那次是误判。
   - 第五次显式上调（批 2 第 2 组，L-07）：browser 7376 → 7808（实测 7646 B）、web-performance 9872 → 10576（实测 10363 B）、web 1360 → 1472（实测 1406 B）、core 24672 → 24848（实测 24358 B），均按 `computeLimit` 计算。browser / web / web-performance 超限；core 的门禁是绿的，但余量 314 B 低于规则余量 487 B，一并重定。增长对应 destroy / 重新 init 的代码：browser 的「事件到来时取当前绑定 client」与行为会话态复位、web-performance 的生命周期登记、`destroy` 与独立形态代理的换绑、web 的 `destroy`、core 两个通道的离场监听摘除。这次没有像第四次那样逐段比对（要再构建一次 HEAD 版本），按改动文件归属。
   - 第六次显式上调（批 2 第 3 组，L-05）：browser 7808 → 8416（实测 8239 B）；新增两个入口 `browser/precollect`（实测 504 B，限值 576）、`web/loader`（实测 131 B，限值 208），均按 `computeLimit` 计算。browser 涨的 593 B 是预采集的回放：error 事件分流的复用、队列的封存与回放、三条错误通道认回放信封并覆盖时间戳。预采集模块本身没有进主入口——只有键名常量被引用，函数被摇掉了。两个新入口的体积大头是注释（预采集模块零依赖，逻辑只有几十行）。
+  - 第七次显式上调（批 3 第 1 组）：core 24848 → 25312（实测 24804 B），按 `computeLimit` 计算。门禁当时是绿的，但余量 44 B 低于规则余量 496 B，一并重定。增长来自两类信封共用的基座、会话级采样（分桶与雪崩混合）、去重键的两个辅助函数。`shared` 实测 145 → 153 B（版本常量的回落判断），限值不动。
   - 待看的死代码（L-07 核对时发现，未动，归上面的瘦身后续）：`packages/utils/src/interceptor.ts` 的 `replaceTrackable` / `restoreMethod` / `isMethodReplaced` 全仓没有调用方；`packages/utils/README.md` 还写着 `setFlag` / `getFlag`，这两个函数已经不存在。
   - 未做（独立决定，会改变全部包的度量基准）：产物剥离注释。量纲是「用户下载的字节」，注释不该计入；怎么剥（构建期压空白 / 后处理 / 是否顺带压缩标识符）有取舍，产物的可读性会受影响。做的话 12 个入口的限值要整体重定，单独成一个提交。
 - [ ] **S-06 LICENSE 文件缺失**（对行）
@@ -745,8 +771,8 @@ describe('P7 协议契约', () => {
 
 | 批次                | 条数 | 完成 |
 | ------------------- | ---- | ---- |
-| 批 1 正确性         | 24   | 24   |
+| 批 1 正确性         | 25   | 25   |
 | 批 2 传输与生命周期 | 7    | 7    |
-| 批 3 口径           | 7    | 0    |
+| 批 3 口径           | 7    | 4    |
 | 批 4 诊断力         | 9    | 0    |
 | 服务端与门禁最小集  | 6    | 1    |

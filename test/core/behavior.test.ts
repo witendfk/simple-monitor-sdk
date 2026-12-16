@@ -17,6 +17,7 @@ function makeTracker(opts: { trackRate?: number; apiRate?: number } = {}): Behav
       page: '/orders',
       viewId: '/orders',
     }),
+    getSessionId: () => 's', // 采样按会话决定（H-04）
     getTrackSampleRate: () => opts.trackRate ?? 1,
     getApiSampleRate: () => opts.apiRate ?? 1,
   })
