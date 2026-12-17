@@ -13,6 +13,9 @@ export const convertToMB = (bytes: number): number | null => {
   return roundByFour(bytes / Math.pow(1024, 2))
 }
 
+/** 资源地址去 query 与 hash，保留 origin + path（query 里常带凭证与个性化参数）：RT / LCP 归因 / LoAF 脚本共用 */
+export const stripUrl = (url: string): string => url.split('#')[0].split('?')[0]
+
 /** 页面 load 完成后回调（已 complete 则 setTimeout，否则等 pageshow）。登记到当前引擎实例，destroy 时撤销 */
 export const afterLoad = (callback: () => void): void => {
   if (document.readyState === 'complete') {

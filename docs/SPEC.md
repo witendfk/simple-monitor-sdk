@@ -31,18 +31,21 @@
 
 ### 2.2 采集语义
 
-| 域                | 规则                                                                                                                                                 | 状态                               |
-| ----------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------- |
-| JS / Promise 错误 | `window.onerror` + `unhandledrejection`；silent 检查 → transform 规范化 → 进面包屑 → 条件发送                                                        | ✅                                 |
-| 资源错误          | img/script/link `error`；`resourceKind` 拆分 script/image/css/media/other（localName 映射）；`silentResource` 独立开关                               | ✅                                 |
-| HTTP 异常         | 4xx/5xx/status 0 走 `FETCH_ERROR`；2xx 与业务主动取消（面包屑记 `cancelled`，Info 级）只进面包屑；`filterXhrUrlRegExp` 命中完全不监控；采样克隆体与原响应同寿命（C-24）                             | ✅                                 |
-| 白屏              | load 后 2 秒 16 点视口采样（elementsFromPoint），命中全空判定白屏 → 独立错误事件；init 晚于 load 时从 init 起算                                                                          | ✅                                 |
-| PV                | **默认关闭**：init `behavior.pageView` 显式开启自动采集（首次加载 + 路由变更，同 URL 去重，首 PV 带 `referrerHost`+UTM），或 `trackPageView({attribution})` 显式调用（上报时机接入方掌握）；hash 路由（`#/…`）计入页面身份，页内锚点不算      | ✅                                 |
-| 停留时长          | `PAGE_DWELL`：visibilitychange 累计可见段 + 离场期 flush；hidden 期 pagehide 不计后台时间                                                            | ✅（含行为通道离场发送，2026-10-10） |
-| 曝光              | IntersectionObserver + 停留 ≥500ms 才有效；同 selector 1s 节流；每 view 去重                                                                         | ✅                                 |
-| 声明式埋点        | `data-track`（click + form submit capture 委托）、`data-expose`（曝光）                                                                              | ✅                                 |
-| Web Vitals        | FP/FCP/LCP/CLS/INP 自研，语义对齐官方库（oracle 偏差断言：LCP ±50ms / CLS ±0.02）；NT/RT/FPS；LongTask 三档分布（50-100/100-200/≥200ms）+ Top-N 归因 | ✅                                 |
-| 性能归一          | `PerfMetric.value` 一律 number；富信息放平级 detail，无法归一的跳过不造假数；score 钳制 [0,1]                                                        | ✅                                 |
+| 域                | 规则                                                                                                                                                                                                                                                                                                                                                                                                                                           | 状态                                |
+| ----------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------- |
+| JS / Promise 错误 | `window.onerror` + `unhandledrejection`；silent 检查 → transform 规范化 → 进面包屑 → 条件发送                                                                                                                                                                                                                                                                                                                                                  | ✅                                   |
+| 资源错误          | img/script/link `error`；`resourceKind` 拆分 script/image/css/media/other（localName 映射）；`silentResource` 独立开关                                                                                                                                                                                                                                                                                                                         | ✅                                   |
+| HTTP 异常         | 4xx/5xx/status 0 走 `FETCH_ERROR`；2xx 与业务主动取消（面包屑记 `cancelled`，Info 级）只进面包屑；`filterXhrUrlRegExp` 命中完全不监控；采样克隆体与原响应同寿命（C-24）                                                                                                                                                                                                                                                                        | ✅                                   |
+| 白屏              | load 后 2 秒 16 点视口采样（elementsFromPoint），命中全空判定白屏 → 独立错误事件；init 晚于 load 时从 init 起算                                                                                                                                                                                                                                                                                                                                | ✅                                   |
+| PV                | **默认关闭**：init `behavior.pageView` 显式开启自动采集（首次加载 + 路由变更，同 URL 去重，首 PV 带 `referrerHost`+UTM），或 `trackPageView({attribution})` 显式调用（上报时机接入方掌握）；hash 路由（`#/…`）计入页面身份，页内锚点不算                                                                                                                                                                                                       | ✅                                   |
+| 停留时长          | `PAGE_DWELL`：visibilitychange 累计可见段 + 离场期 flush；hidden 期 pagehide 不计后台时间                                                                                                                                                                                                                                                                                                                                                      | ✅（含行为通道离场发送，2026-10-10） |
+| 曝光              | IntersectionObserver + 停留 ≥500ms 才有效；同 selector 1s 节流；每 view 去重                                                                                                                                                                                                                                                                                                                                                                   | ✅                                   |
+| 声明式埋点        | `data-track`（click + form submit capture 委托）、`data-expose`（曝光）                                                                                                                                                                                                                                                                                                                                                                        | ✅                                   |
+| Web Vitals        | FP/FCP/LCP/CLS/INP 自研，语义对齐官方库（oracle 偏差断言：LCP ±50ms / CLS ±0.02）；NT/RT/FPS；LongTask 三档分布（50-100/100-200/≥200ms）+ Top-N 归因                                                                                                                                                                                                                                                                                           | ✅                                   |
+| Vitals 归因       | LCP 的 `detail`：元素选择器、资源 URL（去 query / hash）与三个子阶段（`resourceLoadDelay` / `resourceLoadDuration` / `elementRenderDelay`，与官方库 attribution 同算法）；CLS：最大偏移元素、偏移值与时刻；INP：目标选择器与三阶段耗时（`inputDelay` / `processingTime` / `presentationDelay`）。选择器只取标签、id、class 与 `:nth-child` 路径（≤5 层、≤128 字符），不含文本内容与属性值                                                      | ✅（2026-12-17）                     |
+| 长帧脚本归因      | 支持 LoAF（`long-animation-frame`）时加采 `long-frame`：主值是长帧次数，`detail.top` 是按耗时降序的脚本样本（≤10 条），字段对齐 `PerformanceScriptTiming`；门面形态由 core 拆成逐脚本的 `long-frame-script` 行（§3.2）。不支持时只有 long-task 基线                                                                                                                                                                                            | ✅（2026-12-17）                     |
+| SPA 软导航        | 路由切换即视图边界：LCP / CLS / INP / long-task / long-frame 按视图定稿上报后从头累计；每个指标带定稿时刻的 `viewId`，门面按 `viewId` 把一批指标拆成多个性能事件。边界（Chromium 131 实测）：用户首次输入之后 Chrome 不再产生 LCP 候选；新视图的内容不比此前页面上最大的内容更大时也没有候选——这两种情况下新视图没有 LCP，不上报也不造数。触发导航的那次交互记在新视图名下（它的耗时到新视图首帧绘制为止，软导航规范也把导航起点定在这次交互） | ✅（2026-12-17）                     |
+| 性能归一          | `PerfMetric.value` 一律 number；富信息放平级 detail，无法归一的跳过不造假数；score 钳制 [0,1]                                                                                                                                                                                                                                                                                                                                                  | ✅                                   |
 
 ### 2.3 手动 API
 
@@ -84,6 +87,8 @@ zod schema 为单一事实来源，TS 类型由 zod 推导；SDK 发送端（生
 
 `context.extra`：命名的附加上下文（`setContext(name, obj)`），`{ [name]: { …业务数据 } }`。两类信封都带，没有设置时不带这个字段；值在出口过 `maskDeep`（手机号 / 身份证 / 卡号 / 凭证遮蔽）。同一个出口也覆盖 `context.tags`（C-30：此前标签原样上线，而 track 事件上的同一份标签快照是脱敏的）。`context.user` 不脱敏——身份是业务主动声明的，脱了就没法用来定位到人，这是有意的例外。✅（2026-12-17）
 
+`context.viewId` 是信封组装时刻（发送时刻）的视图，对性能数据只是兜底：性能指标要的是定稿时刻的视图，在事件级 `perf.viewId` 上（§3.2）。✅（2026-12-17）
+
 | kind               | 含义                                                                                          |
 | ------------------ | --------------------------------------------------------------------------------------------- |
 | `error` / `perf`   | 主通道的错误 / 性能事件                                                                       |
@@ -109,7 +114,7 @@ zod schema 为单一事实来源，TS 类型由 zod 推导；SDK 发送端（生
 
 ```ts
 { kind: 'error',    error: ErrorPayload, breadcrumbs?: Breadcrumb[] }
-{ kind: 'perf',     metrics: PerfMetric[] }
+{ kind: 'perf',     metrics: PerfMetric[], viewId?: string }
 { kind: 'replay',   rrweb: { events: unknown[] }, reason?: 'error' } // 占位，回放预留
 { kind: 'behavior', behavior: BehaviorPayload }  // v1.1 加性
 { kind: 'api',      api: { method, url, status, durationMs, slow?, traceId? } } // v1.1 加性
@@ -150,6 +155,10 @@ zod schema 为单一事实来源，TS 类型由 zod 推导；SDK 发送端（生
 
 三个字段的值都走出口脱敏；自动采集的事件不带它们。✅（2026-12-17）
 
+`perf.viewId` 是这批指标定稿时刻的视图（`viewIdFromUrl` 归一后的路由，与 `context.viewId`、`error.viewId` 同一口径）。路由切换即视图边界：LCP / CLS / INP / long-task / long-frame 在切换时按视图定稿上报、从头累计，其余指标在采到时打标；门面按 `viewId` 分组，一批上报里有几个视图就有几个 `perf` 事件。引擎独立使用、没有视图来源时不带这个字段，接收端也不回落到 `context.viewId`——那是发送时刻的视图，SPA 里通常已经是最后一个路由。改动前的 schema 实测（2026-12-17）：带 `viewId` 的 `perf` 事件通过，字段被剥掉、指标保留。✅（2026-12-17）
+
+`long-frame` 与 `long-frame-script` 是长帧脚本归因（LoAF）的两行。`long-frame` 主值是长帧次数（`unit: count`），`detail` 带 `totalDuration` / `totalBlocking` / `worst` 与 `top`——按脚本耗时降序的样本，最慢的 ≤10 条；每一项由 core 拆成一行 `long-frame-script`，主值是脚本耗时（`unit: ms`），`detail` 是 `PerformanceScriptTiming` 的归因字段（`invoker` / `invokerType` / `sourceURL` / `sourceFunctionName` / `sourceCharPosition` / `forcedStyleAndLayoutDuration`）加所在帧的 `frameStart` / `frameDuration`。`sourceURL` 去 query 与 hash（与 RT 同策略）。浏览器不支持 LoAF 时两行都不产生，long-task 基线照常。✅（2026-12-17）
+
 ### 3.3 LIMITS（结构约束进 schema，语义约束两端各自截断）
 
 「规格值」列为规范上限；实现偏差只出现在「现状偏差」列并指向 [CURRENT §3.3](./tasks/CURRENT.md)——偏差修复勾销后须清空偏差列、必要时回改规格值，规格列保持纯规范。
@@ -168,6 +177,7 @@ zod schema 为单一事实来源，TS 类型由 zod 推导；SDK 发送端（生
 | error.causes                                                       | ≤5 层（到上限截断，保留靠外的层）                                                                                                                                  | —                                                                   |
 | 事件级上下文（`error.extra` / `error.tags` / `error.fingerprint`） | `extra` 键数 ≤32（超出截断，保留先写入的键）、序列化 ≤2048 字符（超出整个丢弃，不截断造假）；`tags` 单条事件 ≤20 个，键 ≤64、值 ≤128 字符；`fingerprint` ≤128 字符 | —                                                                   |
 | 命名上下文（`context.extra`）                                      | 每个对象与 `extra` 同上限；个数 ≤8（超出拒绝新项并告警）                                                                                                           | —                                                                   |
+| 长帧脚本样本                                                       | `long-frame.detail.top` 最慢的 ≤10 条（引擎截一次，core 拆行时按同一上限再截一次）；选择器 ≤5 层、≤128 字符                                                        | —                                                                   |
 | 接入层 body                                                        | JSON 256KB（/api/sourcemaps 独立 20MB）；gzip 压缩输入 1MB、解压输出 2MB                                                                                           | —                                                                   |
 | beacon 信封                                                        | >64KB 按 UTF-8 字节拆批，每个事件恰好进入一个分片                                                                                                                  | —                                                                   |
 | context.dropped                                                    | ≤64 条（事件类别 × 原因；到上限后新组合并入 `other`）                                                                                                              | —                                                                   |

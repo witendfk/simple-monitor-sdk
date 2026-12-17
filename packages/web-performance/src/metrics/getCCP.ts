@@ -51,7 +51,9 @@ export const initCCP = (
   maxWaitCCPDuration: number,
   immediately: boolean,
   scoreConfig?: IScoreConfig,
-  source?: IEventSource
+  source?: IEventSource,
+  /** 路由通知的登记口：引擎对事件源只订阅一次，由它转发（见 index.ts 的 relayRoute） */
+  relayRoute?: (cb: () => void) => void
 ): void => {
   if (typeof window === 'undefined') return
 
@@ -179,15 +181,19 @@ export const initCCP = (
   if (immediately) {
     beforeUnload(() => reportMetrics())
     onHidden(() => reportMetrics(), true)
-    // SPA 路由变化：结束首访期并触发上报；优先用注入的事件源（门面已订阅总线，不重复打补丁）
-    const bindRoute = (cb: () => void): void => {
-      if (source) source.onRoute(cb)
-      else onPageChange(cb)
+    // SPA 路由变化：结束首访期并触发上报；有事件源时经引擎的路由转发（引擎只订阅一次），
+    // 独立使用（没注入事件源）时走自己的 history 监听
+    if (relayRoute) {
+      relayRoute(() => {
+        firstVisited = false
+        reportMetrics()
+      })
+    } else {
+      onPageChange(() => {
+        firstVisited = false
+        reportMetrics()
+      })
     }
-    bindRoute(() => {
-      firstVisited = false
-      reportMetrics()
-    })
     later(() => reportMetrics(), maxWaitCCPDuration)
   }
 

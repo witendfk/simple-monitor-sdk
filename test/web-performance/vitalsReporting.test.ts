@@ -21,6 +21,7 @@ import { initLongTask } from '../../packages/web-performance/src/metrics/getLong
 import { initFPS } from '../../packages/web-performance/src/metrics/getFPS'
 import { metricsName } from '../../packages/web-performance/src/constants'
 import MetricsStore from '../../packages/web-performance/src/lib/store'
+import type { IMetrics } from '../../packages/web-performance/src/types'
 
 function setVisibility(state: 'visible' | 'hidden'): void {
   Object.defineProperty(document, 'visibilityState', { value: state, configurable: true })
@@ -367,5 +368,73 @@ describe('立即形态（immediately=true）：hidden 终值走紧急通道', ()
 
     hide()
     expect(report).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('视图结束（SPA 路由切换）的单指标语义：定稿本视图的值、清空累加器', () => {
+  let po: { emit: (entry: PerformanceEntry) => void }
+  beforeEach(() => {
+    vi.restoreAllMocks()
+    po = stubPerformanceObserver()
+    setVisibility('visible')
+  })
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
+  it('LCP：视图结束交出本视图的候选并清空；下一个视图没有候选就什么都不交；首次输入之后不再交', () => {
+    const viewEnds: Array<() => IMetrics | undefined> = []
+    const store = new MetricsStore()
+    initLCP(store, vi.fn(), false, undefined, (finalize) => viewEnds.push(finalize))
+
+    po.emit(LCP_ENTRY())
+    expect(viewEnds.map((finalize) => finalize())).toEqual([
+      expect.objectContaining({ name: metricsName.LCP, value: 900 }),
+    ])
+    // 新视图没有新候选：不带上一个视图的值
+    expect(viewEnds.map((finalize) => finalize())).toEqual([undefined])
+
+    // 首次输入：本视图的 LCP 进待报集合（批量形态），observer 断开；之后视图结束不再交值
+    po.emit(entry({ entryType: 'largest-contentful-paint', startTime: 1500 }))
+    window.dispatchEvent(new Event('click'))
+    expect(store.get(metricsName.LCP).value).toBe(1500)
+    expect(Object.keys(store.drain())).toEqual([metricsName.LCP])
+    po.emit(entry({ entryType: 'largest-contentful-paint', startTime: 2500 }))
+    expect(viewEnds.map((finalize) => finalize())).toEqual([undefined])
+    expect(store.get(metricsName.LCP).value).toBe(1500)
+  })
+
+  it('CLS：视图结束交出的值不进待报集合，新视图从 0 计起', () => {
+    const viewEnds: Array<() => IMetrics | undefined> = []
+    const store = new MetricsStore()
+    initCLS(store, vi.fn(), false, undefined, (finalize) => viewEnds.push(finalize))
+
+    po.emit(entry({ entryType: 'layout-shift', value: 0.3, hadRecentInput: false, startTime: 300 }))
+    expect(viewEnds.map((finalize) => finalize()?.value)).toEqual([0.3])
+    expect(Object.keys(store.drain())).toEqual([])
+
+    hide()
+    store.runFinalizers()
+    expect(store.get(metricsName.CLS).value).toBe(0)
+  })
+
+  it('INP：视图结束交出本视图的最慢交互并清空；没有交互的视图什么都不交', () => {
+    const viewEnds: Array<() => IMetrics | undefined> = []
+    const store = new MetricsStore()
+    initINP(store, vi.fn(), false, undefined, (finalize) => viewEnds.push(finalize))
+
+    const click = (duration: number, interactionId: number): void =>
+      po.emit(entry({ entryType: 'event', name: 'click', duration, startTime: 500, interactionId }))
+    expect(viewEnds.map((finalize) => finalize())).toEqual([undefined])
+
+    click(300, 1)
+    expect(viewEnds.map((finalize) => finalize()?.value)).toEqual([
+      expect.objectContaining({ duration: 300 }),
+    ])
+    click(100, 2)
+    expect(viewEnds.map((finalize) => finalize()?.value)).toEqual([
+      expect.objectContaining({ duration: 100 }),
+    ])
+    expect(Object.keys(store.drain())).toEqual([])
   })
 })

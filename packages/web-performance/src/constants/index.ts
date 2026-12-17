@@ -16,6 +16,8 @@ export enum metricsName {
   CLS = 'cumulative-layout-shift',
   FPS = 'fps',
   LONG_TASK = 'long-task',
+  /* 长帧（LoAF）脚本归因：主值是长帧次数，最慢的脚本样本在 detail.top */
+  LONG_FRAME = 'long-frame',
   ACT = 'api-complete-time',
   /* information */
   DI = 'device-information',

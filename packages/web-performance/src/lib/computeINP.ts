@@ -13,6 +13,10 @@ export interface InteractionRecord {
   duration: number
   name: string
   target?: Element
+  /** 组内最大 duration 那条 entry 的时间戳：归因的三阶段耗时从这里算 */
+  startTime?: number
+  processingStart?: number
+  processingEnd?: number
 }
 
 /** P98 阈值：交互数超过此值时用百分位近似，否则取 worst-case（对齐官方 web-vitals） */

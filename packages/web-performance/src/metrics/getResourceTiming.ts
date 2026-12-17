@@ -16,19 +16,13 @@ import type {
   ResourceTimingReport,
 } from '../types'
 import { metricsName } from '../constants'
-import { roundByFour, beforeUnload, unload } from '../utils'
+import { roundByFour, beforeUnload, unload, stripUrl } from '../utils'
 import { isPerformanceSupported } from '../utils/isSupported'
 import { getNetworkInfo } from './getNetworkInfo'
 import { onHidden } from '../lib/onHidden'
 
 const DEFAULT_THRESHOLD = 300
 const DEFAULT_TOP_N = 10
-
-/** 脱敏：去掉 query/hash，保留 host + path */
-const sanitizeUrl = (url: string): string => {
-  if (!url) return ''
-  return url.split('#')[0].split('?')[0]
-}
 
 /**
  * 拆解单个资源的阶段耗时；跨域无 Timing-Allow-Origin 时返回 null。
@@ -50,7 +44,7 @@ export const buildResourceStages = (entry: PerformanceResourceTiming): ResourceS
 
 /** 构建单个资源 entry（纯函数，可单测） */
 export const buildResourceEntry = (entry: PerformanceResourceTiming): ResourceTimingEntry => ({
-  url: sanitizeUrl(entry.name),
+  url: stripUrl(entry.name),
   initiatorType: entry.initiatorType,
   duration: roundByFour(entry.duration, 2),
   transferSize: entry.transferSize >= 0 ? entry.transferSize : -1,

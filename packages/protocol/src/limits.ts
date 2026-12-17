@@ -51,4 +51,6 @@ export const LIMITS = {
   maxEventTags: 20,
   /** 自定义分组键的长度上限（字符） */
   fingerprint: 128,
+  /** 长帧脚本样本上限（core 拆行时截断，D-03） */
+  longFrameScripts: 10,
 } as const

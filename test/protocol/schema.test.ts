@@ -4,6 +4,7 @@ import {
   PROTOCOL_VERSION,
   LIMITS,
   KNOWN_ERROR_TYPES,
+  KNOWN_METRIC_NAMES,
   TransportEnvelopeSchema,
   validateEnvelope,
   isErrorEvent,
@@ -424,5 +425,119 @@ describe('protocol v1 加性扩展：丢弃账本 / 采样率 / 捕获机制（H
     expect(LIMITS.maxContextEntries).toBe(8)
     expect(LIMITS.maxEventTags).toBe(20)
     expect(LIMITS.fingerprint).toBe(128)
+  })
+})
+
+describe('protocol v1 加性扩展：性能归因与软导航（D-02 / D-03 / D-04）', () => {
+  it('perf 事件的 viewId 解析后保留；没带时不留键', () => {
+    const envelope = validEnvelope()
+    envelope.events = [
+      {
+        kind: 'perf',
+        viewId: '/list',
+        metrics: [
+          {
+            name: 'largest-contentful-paint',
+            value: 900,
+            score: 0.9,
+            detail: {
+              element: '#hero',
+              url: 'https://cdn.example.com/a.png',
+              resourceLoadDelay: 600,
+              resourceLoadDuration: 200,
+              elementRenderDelay: 100,
+            },
+          },
+        ],
+      },
+      { kind: 'perf', metrics: [{ name: 'fps', value: 60 }] },
+    ]
+
+    const parsed = TransportEnvelopeSchema.parse(envelope)
+    const perf = parsed.events.filter(isPerfEvent)
+    expect(perf[0].viewId).toBe('/list')
+    expect('viewId' in perf[1]).toBe(false)
+    // 旧版 SDK 的信封（没有事件级 viewId）照常通过
+    expect(TransportEnvelopeSchema.safeParse(validEnvelope()).success).toBe(true)
+  })
+
+  it('perf.viewId 只收字符串：其他类型拒收', () => {
+    const envelope = validEnvelope()
+    envelope.events = [{ kind: 'perf', viewId: 42, metrics: [{ name: 'fps', value: 60 }] }]
+    expect(TransportEnvelopeSchema.safeParse(envelope).success).toBe(false)
+  })
+
+  it('长帧归因两行（long-frame / long-frame-script）带 unit 通过，detail 的归因字段保留', () => {
+    const envelope = validEnvelope()
+    envelope.events = [
+      {
+        kind: 'perf',
+        viewId: '/search',
+        metrics: [
+          {
+            name: 'long-frame',
+            value: 1,
+            unit: 'count',
+            detail: {
+              totalDuration: 126,
+              totalBlocking: 76,
+              worst: 126,
+              top: [
+                {
+                  invoker: 'BUTTON#b1.onclick',
+                  invokerType: 'event-listener',
+                  sourceURL: 'http://x.com/app.js',
+                  sourceFunctionName: 'onBlock',
+                  sourceCharPosition: 1724,
+                  duration: 120,
+                  forcedStyleAndLayoutDuration: 0,
+                  pauseDuration: 0,
+                  frameStart: 855,
+                  frameDuration: 126,
+                },
+              ],
+            },
+          },
+          {
+            name: 'long-frame-script',
+            value: 120,
+            unit: 'ms',
+            detail: {
+              invoker: 'BUTTON#b1.onclick',
+              invokerType: 'event-listener',
+              sourceURL: 'http://x.com/app.js',
+              sourceFunctionName: 'onBlock',
+              sourceCharPosition: 1724,
+              forcedStyleAndLayoutDuration: 0,
+              pauseDuration: 0,
+              frameStart: 855,
+              frameDuration: 126,
+            },
+          },
+        ],
+      },
+    ]
+
+    const parsed = TransportEnvelopeSchema.parse(envelope)
+    const metrics = parsed.events.filter(isPerfEvent)[0].metrics
+    expect(metrics.map((m) => [m.name, m.value, m.unit])).toEqual([
+      ['long-frame', 1, 'count'],
+      ['long-frame-script', 120, 'ms'],
+    ])
+    expect(metrics[1].detail).toMatchObject({
+      sourceURL: 'http://x.com/app.js',
+      sourceCharPosition: 1724,
+    })
+    expect(validateEnvelope(envelope).success).toBe(true)
+  })
+
+  it('已知指标名收录了长帧归因的两行（KNOWN_METRIC_NAMES 与 wire 值一致）', () => {
+    expect(KNOWN_METRIC_NAMES).toContain('long-frame')
+    expect(KNOWN_METRIC_NAMES).toContain('long-frame-script')
+    expect(KNOWN_METRIC_NAMES).toContain('largest-contentful-paint')
+  })
+
+  it('LIMITS.longFrameScripts 钉在 SPEC §3.3 的数字上（改这里要同时改 SPEC）', () => {
+    expect(LIMITS.longFrameScripts).toBe(10)
   })
 })

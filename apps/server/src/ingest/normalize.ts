@@ -302,9 +302,11 @@ export function normalizeEnvelope(envelope: TransportEnvelope): NormalizeResult 
       })
     } else if (event.kind === 'perf') {
       for (const metric of event.metrics) {
-        // perf 指标逐条落库（协议保证 value 为有限 number）；detail 富信息二次脱敏
+        // perf 指标逐条落库（协议保证 value 为有限 number）；detail 富信息二次脱敏。
+        // viewId 取事件级（这批指标定稿时刻的视图，D-04），没带时不回落到信封级——那是发送时刻的视图
         events.push({
           ...base,
+          viewId: event.viewId ?? base.viewId,
           kind: 'perf',
           type: metric.name,
           ts: new Date(envelope.sentAt),

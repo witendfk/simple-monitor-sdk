@@ -23,6 +23,11 @@ export interface IConfig {
    * 引擎不再自行劫持 xhr/fetch/history；独立使用不传，走自有 proxy 兜底。
    */
   eventSource?: IEventSource
+  /**
+   * 当前路由视图的取值器（SPA 软导航归因）：指标在定稿 / 采集时刻打上它的返回值（viewId），
+   * 路由切换时旧视图的指标先收尾、再读新值。门面注入 client.viewId；不传则指标不带 viewId。
+   */
+  getViewId?: () => string
 }
 
 export interface IPerformanceNavigationTiming {
@@ -79,7 +84,15 @@ export interface IMetrics {
   name: string
   value: any
   score?: number
+  /** 定稿 / 采集时刻的路由视图（接入了视图来源时才有） */
+  viewId?: string
 }
+
+/**
+ * 视图结束收尾的登记口（SPA 路由切换即视图边界）：路由切换时定稿本视图的值、清空累加器，
+ * 返回已入库的指标（交编排层统一上报）；这个视图没有数据时返回 undefined。
+ */
+export type ViewEndRegistrar = (finalize: () => IMetrics | undefined) => void
 
 export interface IWebVitals {
   immediately: boolean
@@ -166,6 +179,18 @@ export interface ResourceTimingReport {
 export interface LayoutShift extends PerformanceEntry {
   value: number
   hadRecentInput: boolean
+  /** 发生偏移的元素（前几个）；归因取第一个 */
+  sources?: Array<{ node?: Element | null }>
+}
+
+/** largest-contentful-paint 条目上归因用得到的字段 */
+export interface PerformanceLargestContentfulPaint extends PerformanceEntry {
+  element?: Element | null
+  url?: string
+  size?: number
+  /** 资源类 LCP 的请求起止（文本类为 0） */
+  requestStart?: number
+  responseEnd?: number
 }
 
 /** 对数正态分布评分曲线 */

@@ -15,14 +15,26 @@ class MetricsStore {
   state: Map<metricsName | string, IMetrics>
   private pending = new Set<metricsName | string>()
   private finalizers: Array<() => void> = []
+  /** 当前视图标识（路由切换时更新）；undefined = 没有视图来源（引擎独立使用），指标不带 viewId */
+  private viewId: string | undefined
 
   constructor() {
     this.state = new Map<metricsName | string, IMetrics>()
   }
 
-  set(key: metricsName | string, value: IMetrics): void {
-    this.state.set(key, value)
-    this.pending.add(key)
+  setViewId(viewId: string | undefined): void {
+    this.viewId = viewId
+  }
+
+  /**
+   * 入库，返回带上当前视图 id 的指标（定稿 / 采集时刻打标，SPA 软导航归因）。
+   * pending=false 只更新快照、不进待报集合——给「视图结束时已经单独报过」的指标用，离场 flush 不会再报一遍。
+   */
+  set(key: metricsName | string, value: IMetrics, pending = true): IMetrics {
+    const metrics: IMetrics = this.viewId === undefined ? value : { ...value, viewId: this.viewId }
+    this.state.set(key, metrics)
+    if (pending) this.pending.add(key)
+    return metrics
   }
 
   /** 登记定稿器（每个只执行一次，首次 flush 时触发） */

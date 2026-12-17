@@ -134,6 +134,9 @@ export interface PerformanceReportData {
 
   /** 性能指标（值可为数值或结构化对象，如 RT 慢资源列表、NavigationTiming 瀑布） */
   metrics: Record<string, unknown>
+
+  /** 这批指标定稿时刻的路由视图（SPA 软导航归因，D-04）：一个性能事件一个视图；没有视图来源时不带 */
+  viewId?: string
 }
 
 /**

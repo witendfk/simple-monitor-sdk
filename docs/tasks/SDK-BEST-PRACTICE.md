@@ -92,6 +92,13 @@
 - **落库的哈希 / 指纹算法要配已知答案用例**：`fingerprintHash` 原有的用例只比较「同输入同输出」。批 4 第 2 组改它旁边的代码时把 FNV 质数敲错了一位，全量 604 条全绿——指纹是错误分组的主键，参数漂了会悄悄重排全部历史分组。已知答案用独立的实现算（FNV-1a 32 的标准常量），不引用被测函数；现在钉在 `apps/server/test/normalize.test.ts`。
 - **两层结构的兜底要逐层造数据**：`context.extra` 是 `{ 名字: {…} }`。服务端第一版只对整个对象做了限值，里面每个命名上下文原样通过——用例的超限数据要造在里层。
 - **键数、体积这类上限放语义约束，不放 schema**：schema 里加了 `.max()` / `.refine()`，超限的信封就是整包拒收，连坐同批事件；放 LIMITS 由 SDK 截断、服务端兜底，旧版本 SDK 的超限数据照样收。
+- **离场 flush 的信封不在 fetch 桩里**：页面隐藏后批量通道进入 `leaving` 状态，经 `navigator.sendBeacon` 发出（jsdom 没有这个 API，会落离线缓存）。要断言离场那批的线上形态，把 `sendBeacon` 桩在 `navigator` 上、读第二个参数。批 4 第 3 组的门面用例第一版在 fetch 桩里找，读到空。
+- **信息类指标不上 wire**：page-information / device-information / network-information 没有数值主值，core 组装信封时整行跳过（信息走信封 `context`）。端到端断言别拿它们当「初始视图采到的指标」，用 FCP 这类有数值主值的。
+- **立即形态的上报是单条 `IMetrics`**：`reportCallback` 收到的 `data` 是 `{ name, value, … }` 本身，批量形态才是以名字为键的对象。编排用例的归一化要兼顾两种（`toReport`），否则按名字索引读到 `undefined`。
+- **事件总线对同 type 同 id 的重复订阅是拒绝，不是替换**：`registry.subscribe` 返回 `false`，第二个订阅方静默丢掉。一个模块在同一个事件上有多个关心点时，订阅一次、内部转发。
+- **视图切换在微任务里完成**：门面 / 编排用例里两次导航之间要 `await` 微任务（真实页面里隔着任务边界）；要验「同一个任务里」的行为就同步连着调。
+- **改了 LCP / CLS / INP 的采集器，conformance 必须跑**：`pnpm test:conformance` 是与官方库同页双跑的偏差断言；fake entry 测不出「和真实浏览器的条目对不对得上」。
+- **变异核对里的「存活」先分等价变异和用例缺口**：批 4 第 3 组 3 条存活——2 条等价（`catch` 里多余的返回；只调换两次同步计算的先后，上报顺序不变），1 条是用例区分不出来（`firstVisited` 的效果被别的闭锁挡住，只有「pageshow 之前切走」才看得出）。等价的去掉多余代码，缺口的补用例。
 
 ### 4.1 P1 纯函数（表驱动）
 
@@ -321,7 +328,7 @@ describe('P4 fetch 补丁（独占一个文件）', () => {
 
 适用：指标何时报、报几次。单指标层级的范例见 `test/web-performance/vitalsReporting.test.ts`。
 
-编排层的范例已入库：`test/web-performance/perfFlush.test.ts`（C-05 的验收用例）。整个文件只构造一个 `WebVitals`——模块级状态加永久监听，多次构造会让后一个实例的回调被前一个实例的监听重复触发；多个场景按生命周期顺序写成一串 `it`。`requestIdleCallback` 要桩成「永不回调」，否则 jsdom 本身没有这个 API，非紧急路径也是同步的，测不出「紧急」。
+编排层的范例已入库：`test/web-performance/perfFlush.test.ts`（C-05 的验收用例）。SPA 软导航（批 4 第 3 组）另有两个：`test/web-performance/softNavigation.test.ts`（批量形态 + 视图边界，含重定向链与同任务内「切换 + 隐藏」）与 `test/web-performance/softNavigationImmediate.test.ts`（立即形态——上报是单条 `IMetrics`，文件里的 `toReport` 把它归一成按名字索引）。整个文件只构造一个 `WebVitals`——模块级状态加永久监听，多次构造会让后一个实例的回调被前一个实例的监听重复触发；多个场景按生命周期顺序写成一串 `it`。`requestIdleCallback` 要桩成「永不回调」，否则 jsdom 本身没有这个 API，非紧急路径也是同步的，测不出「紧急」；要观察路由切换当下的非紧急上报时反过来，桩成立即触发。
 
 ```ts
 // @vitest-environment jsdom
@@ -623,6 +630,13 @@ describe('P7 协议契约', () => {
   - 验收（P3）：两类信封的 `context.tags` 手机号遮蔽、凭证键下的值整值遮蔽；普通标签（版本号、9 位数字）原样；与 track 事件上的标签快照一致；`context.user` 原样。
   - 结果（2026-12-17）：验收红转绿，用例在 `test/core/setContext.test.ts`（C-30 组 4 条）。全量用例没有依赖旧行为的。
 
+- [x] **C-31 非紧急上报的空闲交接期间页面隐藏，数据丢失**（做批 4 的 D-04 写视图定稿的上报路径时发现，不在原清单）
+  - 位置：`packages/web-performance/src/lib/createReporter.ts`（普通上报把数据交给 `requestIdleCallback` 的回调闭包）
+  - 问题：回调触发之前页面隐藏或关闭，回调永远不执行，这批上报就没了。此前只有立即形态的 LCP 交互定格、FCP、FPS、自定义 mark 走这条路，窗口很短（一帧左右），批量形态（门面默认）的数据都留在 store 里不受影响。D-04 的视图定稿上报是非紧急的，而「路由切换之后马上关标签」是常见操作，这条路必须有保障。
+  - 修复：待交接的上报记在上报器的队列里，页面首次隐藏时同步送齐（逐条异常隔离）；实例销毁时清掉，之后不再有任何上报。
+  - 验收（上报器层级）：空闲回调未触发就隐藏 → 回调同步收到；隐藏时送达过的，之后空闲回调再触发也不重报；多条按先后顺序一次送齐、紧急上报不受影响；回调抛错就地隔离；实例销毁后不再送达。
+  - 结果（2026-12-17）：验收红转绿，用例 `test/web-performance/reporterHandoff.test.ts`（6 条）。变异核对 4 条全部被杀死。
+
 ### 5.2 批 2：传输与生命周期
 
 补齐「不丢」的最后几块。
@@ -769,16 +783,33 @@ describe('P7 协议契约', () => {
   - 结果（2026-12-17）：验收全绿。用例：`test/utils/errorCauses.test.ts`（9 条：链的形态、深度、自环与互环、非 Error、读 `cause` 抛错、无 `cause`、`cause` 无堆栈、外层无堆栈、外层堆栈认不出）、`test/core/errorCauses.test.ts`（6 条端到端，读 fetch 桩里的信封）、`test/protocol/schema.test.ts`（1 条：解析后保留，超过 5 层与缺 message 拒收）、`apps/server/test/normalize.test.ts`（1 条）、`test/browser/errorMechanism.test.ts`（1 条：`window` 错误事件带出的链）、`test/core/envelope.test.ts`（1 条：出口截层与逐层脱敏）。变异核对 18 条（提取 7 条、出口映射 5 条、服务端投影 4 条、协议 2 条）全部被杀死。
   - 用真实错误写端到端用例时抓到 C-29（无函数名的帧被解析器丢掉）与 C-28（截断标记顶破上限），一并修了。
 
-- [ ] **D-02 Vitals 归因**（对行）
+- [x] **D-02 Vitals 归因**（对行）
   - 位置：`packages/web-performance/src/metrics/getLCP.ts`（无元素）、`getINP.ts:72`（只有目标 class）、`getCLS.ts`
   - 验收（单指标层级，fake entry 带 `element`）：LCP 的 `detail` 有元素选择器、资源 URL 和三个子阶段；CLS 有最大偏移元素；INP 有目标选择器和三阶段耗时（输入延迟、处理、呈现延迟）。
-- [ ] **D-03 LoAF 长帧脚本归因**（对行）
+  - 与验收的出入：归因字段对齐官方 web-vitals 的 attribution。LCP 的三个子阶段是 `resourceLoadDelay`（请求发起 − 页面激活）/ `resourceLoadDuration`（请求 → 响应结束）/ `elementRenderDelay`（响应结束 → 绘制），资源类才有，文本类前两个为 0；资源 URL 去 query / hash（与 RT 同策略）。CLS 的 `detail` 是最大窗口里最大的一次偏移（元素、偏移值、时刻），没有位移时不带。INP 的归因与数值主值 `duration` 平级（对象型主值，core 整体当 detail）：目标选择器 `target`、`inputDelay` / `processingTime` / `presentationDelay`、`startTime`；一次交互多条 entry 时取 `duration` 最大的那条。选择器只取标签、id、class（≤3 个）与 `:nth-child` 路径后缀（≤5 层、到 body 为止、≤128 字符），**不取文本内容与属性值**；读到一半抛错保留已取到的后缀。
+  - 结果（2026-12-17）：验收全绿。用例 `test/web-performance/vitalsAttribution.test.ts`（20 条：LCP 10、CLS 5、INP 5，含选择器的隐私边界与 class / 长度 / 层数上限）。改了三个采集器，conformance 1/1 仍绿（与官方库同页双跑的偏差在容差内）。变异核对 24 条（选择器 6、LCP 归因 5、CLS 4、INP 5，另 4 条与 D-04 共用）全部被杀死。
+- [x] **D-03 LoAF 长帧脚本归因**（对行）
   - 位置：`packages/web-performance/src/metrics/getLongTask.ts:29-30`（只透传容器级 attribution）
   - 方案：三档计数全量，最慢 Top-N 做脚本归因，不支持 LoAF 时保持 long-task 基线。
   - 验收：`supportedEntryTypes` 含 `long-animation-frame` 时注册观察器；投递带 `scripts` 的条目后产出 `long-frame-script` 指标行，字段对齐 `PerformanceScriptTiming`；不支持时不注册；条数受 LIMITS 约束。
-- [ ] **D-04 SPA 软导航**（对行）
+  - 与验收的出入：不是引擎直接产 `long-frame-script` 行。引擎产一行 `long-frame`（主值 = 长帧次数，`detail` = 总时长 / 总阻塞 / worst / `top`——跨帧按脚本耗时降序的最慢 10 条脚本样本，字段对齐 `PerformanceScriptTiming` 并带所在帧的起点与耗时）；门面形态下 core 把 `top` 拆成逐脚本的 `long-frame-script` 行（主值 = 脚本耗时 ms，样本整体当 detail，到 `LIMITS.longFrameScripts` 截断）。这与 NT / long-task 的「结构化拆行」是同一机制：每个脚本样本有数值主值，服务端按指标名就能聚合；引擎的指标以名字为键，一个批次里放不下同名多行，拆行只能在 core 做。三档计数全量留在 long-task 上，LoAF 只加归因。
+  - 探针（Chromium 131，Playwright 驱动本机 Chromium）：LoAF 条目的 `scripts` 字段齐全（`invoker: "BUTTON#b1.onclick"`、`invokerType`、`sourceURL`、`sourceFunctionName`、`sourceCharPosition`、`duration`、`forcedStyleAndLayoutDuration`、`pauseDuration`）；`file://` 页面上 `scripts` 为空——归因需要真实的脚本地址；只阻塞 30 ms 的点击不产生条目（帧没超过 50 ms）。
+  - 结果（2026-12-17）：验收全绿。用例 `test/web-performance/longFrame.test.ts`（13 条：累加器 7、采集器 6）、`test/core/perfSplitRows.test.ts`（拆行 3 条）、`test/protocol/schema.test.ts`（两行带 unit 通过、已知指标名收录、限值钉在 SPEC 的数字上）。变异核对 19 条（累加器 8、采集器 4、core 拆行 6、限值 1）全部被杀死。
+- [x] **D-04 SPA 软导航**（对行）
   - 位置：`getLCP.ts:54`（`store.has` 只取首次值）、`packages/core/src/transportData.ts:155`（perf 的 viewId 取 flush 时刻）
   - 验收（P5 + P3）：路由切换后新视图的 LCP 上报带新的 viewId；perf 事件的 viewId 等于采集时刻的视图。
+  - 根因：性能指标只在页面隐藏时才从引擎交到门面，信封的 `context.viewId` 又是组装时刻取的——一个 SPA 会话的全部性能数据都记在最后一个路由名下。修复前的编排用例实测：page-information 的 viewId 是 `undefined`，LCP 终身只有首次值。
+  - 做法：路由切换即视图边界。每个指标在定稿 / 采集时刻打上当时的视图（`IMetrics.viewId`；视图来源是新增的 `getViewId` 钩子，门面注入 `client.viewId`，不传则指标不带、其余行为不变）。LCP / CLS / INP / long-task / long-frame 在路由切换时把当前视图的值交出来（各带这个视图的 id）、从头累计，收齐后一次非紧急上报；其余指标在采到时打标。门面按 `viewId` 把一批指标拆成多个性能事件（`toPerformanceReports`），落在协议加性字段 `perf.viewId`（改动前的 schema 实测：字段被剥掉、信封照收）；服务端 `normalizeEnvelope` 取事件级，没带时不回落到信封级。
+  - 与验收的出入 / 定下来的取舍：
+    - 「路由切换后新视图的 LCP 上报带新的 viewId」只对**没有用户输入的导航**成立。Chromium 131 实测：首次输入之后 Chrome 不再产生 LCP 候选；新视图的内容不比此前页面上最大的内容更大时也没有候选。SDK 绕不开：有候选就按视图报，没有就不报、不造数，边界写进 SPEC §2.2 与两个 README。
+    - 视图级指标扩到 CLS / INP / long-task / long-frame（验收只提了 LCP）：一个会话的 CLS / INP / 长任务记在最后一个路由名下同样是错的；「页面卡 → 路由 → 脚本 → 代码」这条链要求长任务 / 长帧带视图。
+    - 没有位移的视图也报 CLS 0（与离场定稿的既有语义一致，均值才是诚实的）；没有交互的视图不报 INP，没有长任务 / 长帧的视图不报。
+    - 触发导航的那次交互记在新视图名下：它的 event entry 要到下一次绘制之后才派发，耗时到新视图首帧绘制为止，软导航规范也把导航起点定在这次交互。
+    - 同一个任务里的连续路由变更（重定向链）只算一次视图边界，否则刚结束的视图会被用 0 值再报一遍。
+    - 新视图的 id 在路由回调之后的微任务里读、离场 flush 前再刷新一次：不依赖路由总线上订阅方的先后，路由切换与隐藏落在同一个任务里时也归对视图。
+    - 引擎对事件源的路由**只订阅一次**、内部转发（CCP 结束首访期也走这条转发）。事件总线对同 id 的重复订阅是拒绝而不是替换，各指标自己订阅的话，后一个会被静默丢掉。
+    - 视图定稿的上报是非紧急的，交接期间的数据由 C-31 保障。
+  - 结果（2026-12-17）：验收全绿。用例 `test/web-performance/softNavigation.test.ts`（7 条，批量形态：按视图上报、首次输入后不造数、四个指标的视图重累计、重定向链、同任务内切换 + 隐藏、零重报、视图来源抛错隔离）、`test/web-performance/softNavigationImmediate.test.ts`（4 条，立即形态：CCP 经转发、路由只订阅一次、LCP 按视图、零重报）、`test/web-performance/ccpRouteRelay.test.ts`（1 条：首屏被导航打断后不再产出 ACT / CCP）、`test/web-performance/storeView.test.ts`（6 条：入库打标、收尾收集与异常隔离）、`test/web-performance/vitalsReporting.test.ts`（+3 条：三个指标的视图收尾单指标语义）、`test/web/perfView.test.ts`（1 条：门面端到端，读 beacon 里的信封）、`test/web/perfReport.test.ts`（+5 条：按视图拆分的纯函数）、`test/core/perfSplitRows.test.ts`（+3 条事件级 viewId）、`apps/server/test/normalize.test.ts`（+1 条）、`test/protocol/schema.test.ts`（+3 条）。本组变异核对 78 条全部被杀死（store 2、选择器 6、LCP 9、CLS 4、INP 5、long-task 1、LoAF 12、上报器 4、引擎编排 17、门面 5、core 与传输 8、协议 3、服务端 2），另有 1 条等价变异剔除。全量 739 passed / 10 skipped（本组新增 78 条）。
 - [ ] **D-05 全埋点点击**（对行）
   - 问题：点击只进面包屑。
   - 修复：`behavior.click` 开关，产出独立的 click 事件，带选择器和截断后的文本，支持黑名单，默认关。
@@ -941,6 +972,7 @@ ADR-10 两步走：`packages/wx` 原生微信包打底，`packages/uniapp` 适�
   - 第八次显式上调（批 3 第 2 组）：core 25312 → 27712（实测 27158 B）、protocol 3808 → 4272（实测 4176 B）、browser 8416 → 8496（实测 8325 B）；react 912 → 944、vue 752 → 784、web/react 928 → 944、web/vue 768 → 784（实测未变，是前几组涨的，门禁当时是绿的没回调，这次按 `computeLimit` 一并对齐）。core 与 protocol 超限。增长对应丢弃账本（账本类、各丢弃点的记账、通道与缓存的接线）、采样率上报、错误来源标记；protocol 是两个 schema 与两个可选字段。这次没有按段比对旧版构建（量旧版要检出旧源码；这种办法已经不用，见 §4.0），只读现有产物量了注释占比：core 32% → 33%，和 2026-12-15 的记录持平，增长不是注释撑大的；protocol 的产物里注释占 56%。
   - 第九次显式上调（批 4 第 1 组）：core 27712 → 28272（实测 27716 B）、protocol 4272 → 4400（实测 4311 B）、utils 7584 → 8224（实测 8057 B），均按 `computeLimit` 计算。三个包都超限。这次按 §4.0 的办法在仓库外用 `git worktree` 构建了 HEAD 版本，新旧产物逐包对比（同一压缩方法）：带注释 utils 7425 → 8057（+632）、core 27158 → 27716（+558）、protocol 4176 → 4311（+135）；去掉注释后 utils +565、core +413、protocol +39——**增长大头是代码，不是注释**（与第八次不同：这次注释只涨 67 / 145 / 96 B）。去注释后的产物 diff 核过，新增的就是本组的代码：utils 净增 82 行（cause 链提取、无函数名帧、伪地址归一、列号回落、截断标记），core 新增 35 行（默认忽略表与判定、`causes` 出口映射、过滤入口、选项绑定），没有重复代码或多余依赖混入。utils 涨幅 8.5%——cause 链与堆栈解析两项都在这个包里。
   - 第十次显式上调（批 4 第 2 组）：core 28272 → 30144（实测 29546 B）、protocol 4400 → 4704（实测 4597 B）超限；browser 8496 → 8528（实测 8346 B）、web 1472 → 1504（实测 1434 B）门禁是绿的，但余量 150 / 38 B 低于规则余量 167 / 64 B，一并按 `computeLimit` 重定。归因同样在仓库外用 `git worktree` 构建 HEAD 版本对比。压缩注释后的最终增长：core +1830（代码 +1168、注释 +662），protocol +286（代码 +66、注释 +220）。**这次的大头是注释**，与第九次相反：第一版 core +1945 / protocol +449 里注释占 777 / 383——schema 与 limits 的字段说明、core 新模块的多行文档注释；把与 SPEC 重复的解释删掉后省了 278 B。代码部分核过去注释后的产物 diff：新增的就是事件级上下文的快照与限值、手动面包屑、`setContext`、基座脱敏；track props 的归一挪进了共用模块（净增约 100 行）。另量了一项：本组 7 条中文告警文案在产物里是 `\uXXXX` 转义，占约 225 B（core 增量的 12%）——保留，与既有的用户可见提示（`setTag` / `track`）是同一种写法，为省一百多字节改文案风格不值当。browser / web 的 +21 / +28 B 是三个新转出。
+  - 第十一次显式上调（批 4 第 3 组）：protocol 4704 → 4800（实测 4699 B）、web 1504 → 1696（实测 1632 B）、web-performance 10576 → 13072（实测 12803 B）超限；core 30144 → 30304（实测 29703 B）门禁是绿的，但余量 441 B 低于规则余量 594 B，一并按 `computeLimit` 重定。归因同样在仓库外用 `git worktree` 构建 HEAD 版本逐包对比。压缩注释后的最终增长：web-performance +2440（代码 +2118、注释 +322），protocol +102（代码 +29、注释 +73），web +198（代码 +185、注释 +13）。protocol 与 web 的第一版是 +213 / +350，注释占 182 / 164——字段说明与门面转换函数的多行文档注释进了产物，把与 SPEC 重复的解释删掉后省了 111 / 152 B。web-performance 的大头是代码：LoAF 的累加器与采集器、归因选择器、四个指标的归因与视图收尾、上报器的待交接队列、路由的转发；去注释后的产物 1238 → 1517 行（净增 279 行），新增的标识符全是本组的（`selectorOf` / `lcpAttribution`、`createLongFrameAccumulator` / `toSample` / `initLongFrame`、`inFlight`、`setViewId` / `readViewId` / `relayRoute` / `switching`、`collectViewEnds` / `runIsolated`，以及各采集器重整出来的 `feed` / `snapshot` / `finalize`），没有重复代码或多余依赖混入。
   - 待看的死代码（L-07 核对时发现，未动，归上面的瘦身后续）：`packages/utils/src/interceptor.ts` 的 `replaceTrackable` / `restoreMethod` / `isMethodReplaced` 全仓没有调用方；`packages/utils/README.md` 还写着 `setFlag` / `getFlag`，这两个函数已经不存在。
   - 未做（独立决定，会改变全部包的度量基准）：产物剥离注释。量纲是「用户下载的字节」，注释不该计入；怎么剥（构建期压空白 / 后处理 / 是否顺带压缩标识符）有取舍，产物的可读性会受影响。做的话 12 个入口的限值要整体重定，单独成一个提交。
 - [ ] **S-06 LICENSE 文件缺失**（对行）
@@ -951,12 +983,12 @@ ADR-10 两步走：`packages/wx` 原生微信包打底，`packages/uniapp` 适�
 
 | 批次                              | 条数 | 完成 |
 | --------------------------------- | ---- | ---- |
-| 批 1 正确性                       | 30   | 30   |
+| 批 1 正确性                       | 31   | 31   |
 | 批 2 传输与生命周期               | 7    | 7    |
 | 批 3 口径                         | 7    | 7    |
-| 批 4 诊断力                       | 9    | 4    |
+| 批 4 诊断力                       | 9    | 7    |
 | 服务端与门禁最小集                | 6    | 2    |
 | 批 5 对外能力                     | 11   | 1    |
 | 批 6 小程序                       | 10   | 0    |
 
-C-26 做于批 3 第 2 组，记在批 1；C-27 / C-28 / C-29 做于批 4 第 1 组、C-30 做于批 4 第 2 组，都记在批 1；E-03 与 D-09 同组做，记在批 5。
+合计 81 条，完成 55 条。C-26 做于批 3 第 2 组，记在批 1；C-27 / C-28 / C-29 做于批 4 第 1 组、C-30 做于批 4 第 2 组、C-31 做于批 4 第 3 组，都记在批 1；E-03 与 D-09 同组做，记在批 5。

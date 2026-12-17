@@ -59,6 +59,37 @@ interface MetricsLike {
   value?: unknown
   score?: unknown
   detail?: unknown
+  /** 定稿 / 采集时刻的路由视图（引擎接入了视图来源时才有） */
+  viewId?: unknown
+}
+
+/** 一批上报里的指标：`[名字, 指标体 | 原样透传的值]`。单条 IMetrics 与批量 IMetricsObj 都归一到这个形状 */
+function reportEntries(data: Record<string, unknown>): Array<[string, unknown]> {
+  return 'name' in data && 'value' in data ? [[String(data.name), data]] : Object.entries(data)
+}
+
+/**
+ * 把 web-performance 的 IReportData 按视图拆成 core transport 的 PerformanceReportData（D-04）：
+ * 一个性能事件只能有一个视图，指标各带定稿时刻的 viewId（离场的一批里会混着几个视图），
+ * 有几个视图就拆成几份；没有视图来源的合成一份不带 viewId 的。门面的 reportCallback 用这个。
+ */
+export function toPerformanceReports(reportData: unknown): PerformanceReportData[] {
+  const data = (reportData as { data?: unknown } | null)?.data
+  if (!data || typeof data !== 'object') return []
+  const groups = new Map<string | undefined, Record<string, unknown>>()
+  for (const [name, val] of reportEntries(data as Record<string, unknown>)) {
+    const m = val as MetricsLike
+    const isMetric = Boolean(m) && typeof m === 'object' && 'value' in m
+    const viewId = isMetric && typeof m.viewId === 'string' && m.viewId ? m.viewId : undefined
+    const metrics = groups.get(viewId) ?? {}
+    metrics[name] = isMetric ? toMetricValue(m) : val
+    groups.set(viewId, metrics)
+  }
+  const reports: PerformanceReportData[] = []
+  groups.forEach((metrics, viewId) => {
+    reports.push({ eventType: 'performance', metrics, ...(viewId ? { viewId } : {}) })
+  })
+  return reports
 }
 
 /**
@@ -69,24 +100,13 @@ interface MetricsLike {
  * score 与 detail 必须一起交给 core：core 的 toPerfMetric 从 { value, score, detail } 里取评分，
  * 长任务三档（long-task-low/mid/high）也从 detail.tiers 拆行。只传 value 的话，
  * 自研 CWV 的评分和长任务分档在门面接入形态下全部丢失（独立形态下都有，一进门面就没了）。
- * 导出供测试与自定义传输的接入方使用（纯函数）。
+ *
+ * 不区分视图的出口：一批指标并成一份、不带 viewId。要保留路由归因用 `toPerformanceReports`。
  */
 export function toPerformanceReport(reportData: unknown): PerformanceReportData | null {
-  const data = (reportData as { data?: unknown } | null)?.data
-  if (!data || typeof data !== 'object') return null
-  const metrics: Record<string, unknown> = {}
-  const d = data as Record<string, unknown>
-  if ('name' in d && 'value' in d) {
-    // 单个 IMetrics
-    metrics[String(d.name)] = toMetricValue(d as MetricsLike)
-  } else {
-    // IMetricsObj：{ [name]: { name, value } }
-    for (const [key, val] of Object.entries(d)) {
-      const m = val as MetricsLike | undefined
-      metrics[key] = m && typeof m === 'object' && 'value' in m ? toMetricValue(m) : val
-    }
-  }
-  return { eventType: 'performance', metrics }
+  const reports = toPerformanceReports(reportData)
+  if (reports.length === 0) return null
+  return { eventType: 'performance', metrics: Object.assign({}, ...reports.map((r) => r.metrics)) }
 }
 
 /**
@@ -119,9 +139,10 @@ function createEventSourceFromClient(client: MonitorClient): IEventSource {
       })
     },
     onRoute(cb: () => void): void {
+      // 引擎对路由只订阅一次、内部转发（总线对同 id 的重复订阅是拒绝不是替换）
       client.registry.subscribe({
         type: EventTypes.HISTORY,
-        id: 'web-perf.ccp-route',
+        id: 'web-perf.route',
         callback: () => cb(),
       })
     },
@@ -165,9 +186,10 @@ export function init(options: InitOptions = {}): boolean {
     engine = new WebVitals({
       immediately: false,
       eventSource: createEventSourceFromClient(client),
+      getViewId: () => client.viewId,
       reportCallback: (reportData) => {
-        const perf = toPerformanceReport(reportData)
-        if (perf) client.send(perf)
+        // 一批指标可能来自几个视图（SPA 路由切换）：拆成几个性能事件，各带定稿时刻的 viewId
+        for (const perf of toPerformanceReports(reportData)) client.send(perf)
       },
       resourceThreshold: options.resourceThreshold,
       resourceTopN: options.resourceTopN,

@@ -7,7 +7,7 @@
  * 纯函数层直接驱动转换函数，再用 core 的 toPerfEvent 与协议校验验到 wire 形状。
  */
 import { describe, it, expect } from 'vitest'
-import { toPerformanceReport } from '../../packages/web/src/index'
+import { toPerformanceReport, toPerformanceReports } from '../../packages/web/src/index'
 import { toPerfEvent, toPerfMetric } from '@simple-monitor/core'
 import { validateEnvelope, PROTOCOL_VERSION } from '@simple-monitor/protocol'
 
@@ -197,5 +197,84 @@ describe('接到 core：score 与长任务三档拆行真的上了 wire', () => 
       events: [event],
     })
     expect(result.success).toBe(true)
+  })
+})
+
+describe('toPerformanceReports：按指标自带的 viewId 拆成多个性能事件（D-04）', () => {
+  it('同一视图的一批指标并成一份，viewId 在事件级；viewId 不混进指标体', () => {
+    const reports = toPerformanceReports({
+      data: {
+        'first-contentful-paint': { name: 'first-contentful-paint', value: 300, viewId: '/home' },
+        'largest-contentful-paint': {
+          name: 'largest-contentful-paint',
+          value: 900,
+          score: 0.9,
+          detail: { element: '#hero' },
+          viewId: '/home',
+        },
+      },
+    })
+    expect(reports).toHaveLength(1)
+    expect(reports[0].viewId).toBe('/home')
+    expect(reports[0].metrics).toEqual({
+      'first-contentful-paint': { value: 300 },
+      'largest-contentful-paint': { value: 900, score: 0.9, detail: { element: '#hero' } },
+    })
+    expect(JSON.stringify(reports[0].metrics)).not.toContain('viewId')
+  })
+
+  it('一批里混着几个视图：按首次出现的顺序拆成几份，各带各的 viewId', () => {
+    const reports = toPerformanceReports({
+      data: {
+        'page-information': { name: 'page-information', value: { host: 'a.com' }, viewId: '/home' },
+        'cumulative-layout-shift': { name: 'cumulative-layout-shift', value: 0, viewId: '/list' },
+        'first-paint': { name: 'first-paint', value: 200, viewId: '/home' },
+        'interaction-to-next-paint': {
+          name: 'interaction-to-next-paint',
+          value: { eventName: 'click', duration: 200 },
+          viewId: '/list',
+        },
+      },
+    })
+    expect(reports.map((r) => [r.viewId, Object.keys(r.metrics)])).toEqual([
+      ['/home', ['page-information', 'first-paint']],
+      ['/list', ['cumulative-layout-shift', 'interaction-to-next-paint']],
+    ])
+    // 对象型主值的指标照样带上 viewId
+    expect(reports[1].metrics['interaction-to-next-paint']).toEqual({
+      eventName: 'click',
+      duration: 200,
+    })
+  })
+
+  it('没有视图来源的指标（引擎独立使用）：合成一份不带 viewId 键的性能数据', () => {
+    const reports = toPerformanceReports({
+      data: { fps: { name: 'fps', value: 60 } },
+    })
+    expect(reports).toHaveLength(1)
+    expect('viewId' in reports[0]).toBe(false)
+    expect(reports[0].metrics).toEqual({ fps: { value: 60 } })
+  })
+
+  it('单条上报与空输入', () => {
+    expect(
+      toPerformanceReports({ data: { name: 'fps', value: 60, viewId: '/home' } }).map((r) => [
+        r.viewId,
+        r.metrics,
+      ])
+    ).toEqual([['/home', { fps: { value: 60 } }]])
+    expect(toPerformanceReports(null)).toEqual([])
+    expect(toPerformanceReports({ data: null })).toEqual([])
+  })
+
+  it('toPerformanceReport（单数）保持原语义：并成一份、不带 viewId', () => {
+    const report = toPerformanceReport({
+      data: {
+        'first-paint': { name: 'first-paint', value: 200, viewId: '/home' },
+        fps: { name: 'fps', value: 60, viewId: '/list' },
+      },
+    })!
+    expect('viewId' in report).toBe(false)
+    expect(report.metrics).toEqual({ 'first-paint': { value: 200 }, fps: { value: 60 } })
   })
 })

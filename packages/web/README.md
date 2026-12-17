@@ -75,6 +75,8 @@ app.use(MonitorVue)
 ### `init(options: InitOptions = {}): boolean`
 门面入口，幂等（防重复初始化），返回是否启动成功；已初始化过则告警并返回 `true`，要重来先 `destroy()`。内部编排 browser init + web-performance（性能走 core transport，`eventType:performance` → trackDsn、不去重）。
 
+性能数据带路由归因：每个指标在定稿 / 采集时刻打上当时的路由（纯数字段归一后的路径，与错误的 `viewId` 同一口径），SPA 路由切换时 LCP / CLS / INP / LongTask / LoAF 按视图定稿上报。一个性能事件只装一个视图的指标，事件的 `viewId` 是 wire 上的 `perf.viewId`（[SPEC §3.2](../../docs/SPEC.md)）。浏览器对 LCP 的限制见 [web-performance README](../web-performance/README.md)「SPA 路由归因」。
+
 ### `destroy(): void`
 停止全部监控，之后可以重新 `init`（StrictMode 的双重调用、HMR、测试隔离、运行中换配置）：
 
@@ -126,8 +128,11 @@ captureException(err, {
 
 > 引入本包没有副作用：不创建默认实例、不挂任何监听，`init()` 之后才开始采集。
 
+### `toPerformanceReports(reportData: unknown): PerformanceReportData[]`
+把 web-performance 的上报（单个 `IMetrics` 或批量 `IMetricsObj`）按视图拆成 core 的性能上报数据：数值型指标是 `{ value, score?, detail? }`，对象型的（NavigationTiming / RT / INP / ACT）保持扁平；指标自带的 `viewId` 落在事件级，几个视图就拆成几份，没有视图来源的合成一份不带 `viewId` 的。`init` 内部用它；自行编排 `WebVitals` 并接自定义传输、要保留路由归因时用它。
+
 ### `toPerformanceReport(reportData: unknown): PerformanceReportData | null`
-把 web-performance 的上报（单个 `IMetrics` 或批量 `IMetricsObj`）转成 core 的性能上报数据：数值型指标是 `{ value, score?, detail? }`，对象型的（NavigationTiming / RT / INP / ACT）保持扁平。`init` 内部用它；自行编排 `WebVitals` 并接自定义传输时可直接复用。
+同上的不区分视图的出口：一批指标并成一份、不带 `viewId`。保留给只需要指标值的接入方。
 
 ### `log(data)`
 手动上报日志（转出 core 实现）。

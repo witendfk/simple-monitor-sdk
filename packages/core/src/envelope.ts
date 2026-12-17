@@ -245,6 +245,7 @@ export function toPerfMetric(name: string, raw: unknown): PerfMetric | null {
  * （CH perf_stats 按 metric_name 自动聚合，无需 JSONExtract）。
  *  - navigation-timing → ttfb + nt-* 九段（连接/解析/资源加载各阶段 ms）
  *  - long-task → long-task-low/mid/high（三档任务计数）
+ *  - long-frame → long-frame-script × N（长帧里最慢的脚本样本，耗时 ms；D-03）
  * 原行保留（加性：navigation-timing 主值/long-task 总数不变，detail 照旧），协议只加不改。
  * 只拆「需要聚合」的：RT 类型平均耗时等仅 avg 需求的留在 detail。
  */
@@ -290,18 +291,40 @@ function appendSplitRows(list: PerfMetric[], name: string, raw: unknown): void {
         list.push({ name: tier, value: v, unit: 'count' })
       }
     }
+    return
+  }
+
+  if (name === 'long-frame') {
+    // 长帧脚本归因：detail.top 已按耗时降序，取前 LIMITS.longFrameScripts 条；样本整体当 detail
+    const top = detail['top']
+    if (!Array.isArray(top)) return
+    for (const sample of top.slice(0, LIMITS.longFrameScripts)) {
+      const duration = (sample as { duration?: unknown } | null)?.duration
+      if (typeof duration !== 'number' || !Number.isFinite(duration) || duration <= 0) continue
+      list.push({
+        name: 'long-frame-script',
+        value: Math.round(duration),
+        unit: 'ms',
+        detail: sample as Record<string, unknown>,
+      })
+    }
   }
 }
 
-/** 性能上报（Record<name, value|{value,score}|结构化对象>）→ perf 事件 */
-export function toPerfEvent(metrics: Record<string, unknown>): PerfEvent | null {
+/**
+ * 性能上报（Record<name, value|{value,score}|结构化对象>）→ perf 事件。
+ * viewId 是这批指标定稿时刻的路由视图（D-04）：门面按视图分组后才调到这里，一个事件一个视图；
+ * 没有视图来源时不留键。
+ */
+export function toPerfEvent(metrics: Record<string, unknown>, viewId?: string): PerfEvent | null {
   const list: PerfMetric[] = []
   for (const [name, raw] of Object.entries(metrics)) {
     const m = toPerfMetric(name, raw)
     if (m) list.push(m)
     appendSplitRows(list, name, raw)
   }
-  return list.length > 0 ? { kind: 'perf', metrics: list } : null
+  if (list.length === 0) return null
+  return { kind: 'perf', metrics: list, ...(viewId ? { viewId } : {}) }
 }
 
 /** 设备信息 → 字符串化快照（协议 context.device） */

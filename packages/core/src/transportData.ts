@@ -151,7 +151,8 @@ export class TransportData implements ITransportData {
     const events = []
     for (const { data } of payloads) {
       if (isPerformanceData(data)) {
-        const perfEvent = toPerfEvent(data.metrics ?? {})
+        // 事件级 viewId：这批指标定稿时刻的视图（门面已按视图分组），不是组装时刻的 context.viewId
+        const perfEvent = toPerfEvent(data.metrics ?? {}, data.viewId)
         if (perfEvent) events.push(perfEvent)
       } else if (isReportDataType(data)) {
         events.push(toErrorEvent(data, this.breadcrumb.getStack()))

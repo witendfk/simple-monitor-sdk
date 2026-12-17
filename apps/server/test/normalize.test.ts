@@ -109,6 +109,28 @@ describe('normalizeEnvelope', () => {
     expect(perfs[0].perf?.[0].value).toBe(1234.5)
   })
 
+  it('perf 事件的事件级 viewId 落到每条指标上；没带时不回落到信封级（D-04）', () => {
+    // 信封级 viewId 是发送时刻的视图：SPA 里通常已经是最后一个路由，不能当采集时刻的视图用
+    const env = envelopeFixture()
+    env.context.viewId = '/last'
+    env.events = [
+      {
+        kind: 'perf',
+        viewId: '/home',
+        metrics: [{ name: 'largest-contentful-paint', value: 900 }],
+      },
+      { kind: 'perf', metrics: [{ name: 'fps', value: 60 }] },
+    ]
+
+    const { events } = normalizeEnvelope(env)
+
+    expect(events.map((e) => [e.type, e.viewId])).toEqual([
+      ['largest-contentful-paint', '/home'],
+      ['fps', undefined],
+    ])
+    expect('viewId' in events[1]).toBe(true) // 键在、值是 undefined（NormalizedEvent 的固定形状）
+  })
+
   it('超长 message 截断到 1KB（服务端兜底）', () => {
     const env = envelopeFixture()
     const errorEvent = env.events[0] as Extract<(typeof env.events)[number], { kind: 'error' }>

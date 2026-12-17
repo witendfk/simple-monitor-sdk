@@ -125,6 +125,9 @@ export const KNOWN_METRIC_NAMES = [
   'fps',
   'api-complete-time',
   'long-task',
+  // 长帧脚本归因（LoAF）
+  'long-frame',
+  'long-frame-script',
   // S2 结构化拆行（navigation-timing / long-task detail 的分位聚合行）
   'ttfb',
   'nt-dns',
@@ -223,6 +226,8 @@ export const EventSchema = z.discriminatedUnion('kind', [
   z.object({
     kind: z.literal('perf'),
     metrics: z.array(PerfMetricSchema).min(1).max(LIMITS.maxMetricsPerEvent),
+    /** 定稿时刻的路由视图（D-04），与 error.viewId 同口径 */
+    viewId: z.string().optional(),
   }),
   z.object({
     kind: z.literal('behavior'),

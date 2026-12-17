@@ -11,6 +11,12 @@
  *    · 交互数 ≤ 50：取所有交互里的最大延迟（worst-case）；
  *    · 交互数 > 50：取所有交互延迟的 P98（忽略 top 2%，过滤 GC/IO 等系统抖动噪声）。
  *  旧实现直接对所有 entry 取单个最大，长会话会被尾部噪声带偏、报值偏高。
+ *
+ * 【归因（D-02）】被选中的那次交互：目标选择器 + 三阶段耗时（输入延迟 / 处理 / 呈现延迟）。
+ *
+ * 【SPA（D-04）】路由切换即视图边界：本视图的 INP 定稿上报，交互从头累计。
+ * 触发导航的那次交互记在新视图名下——它的 event entry 要到下一次绘制之后才派发，
+ * 耗时到新视图首帧绘制为止，软导航规范也把导航起点定在这次交互。
  */
 import { isPerformanceObserverSupported } from '../utils/isSupported'
 import observe from '../lib/observe'
@@ -19,16 +25,60 @@ import { onHidden } from '../lib/onHidden'
 import { computeINPFromInteractions } from '../lib/computeINP'
 import type { InteractionRecord } from '../lib/computeINP'
 import type MetricsStore from '../lib/store'
-import type { IReportHandler, IScoreConfig, IMetrics, PerformanceEventTiming } from '../types'
+import type {
+  IReportHandler,
+  IScoreConfig,
+  IMetrics,
+  PerformanceEventTiming,
+  ViewEndRegistrar,
+} from '../types'
 import { metricsName } from '../constants'
 import { roundByFour } from '../utils'
 import calcScore from '../lib/calculateScore'
+import selectorOf from '../lib/selector'
+
+/** INP 值：数值主值 duration 在顶层，归因字段与它平级（对象型主值，core 整体当 detail） */
+const toMetrics = (
+  value: number,
+  record: InteractionRecord | undefined,
+  scoreConfig?: IScoreConfig
+): IMetrics => {
+  const attribution: Record<string, unknown> = { duration: roundByFour(value, 2) }
+  if (record) {
+    attribution.eventName = record.name
+    if (record.target) {
+      attribution.targetCls = (record.target as HTMLElement).className
+      const target = selectorOf(record.target)
+      if (target) attribution.target = target
+    }
+    const { startTime, processingStart, processingEnd } = record
+    if (
+      typeof startTime === 'number' &&
+      typeof processingStart === 'number' &&
+      typeof processingEnd === 'number'
+    ) {
+      attribution.inputDelay = Math.max(0, Math.round(processingStart - startTime))
+      attribution.processingTime = Math.max(0, Math.round(processingEnd - processingStart))
+      attribution.presentationDelay = Math.max(
+        0,
+        Math.round(startTime + record.duration - processingEnd)
+      )
+      attribution.startTime = Math.round(startTime)
+    }
+  }
+  return {
+    name: metricsName.INP,
+    value: attribution,
+    score: calcScore(metricsName.INP, value, scoreConfig),
+  } as IMetrics
+}
 
 export const initINP = (
   store: MetricsStore,
   report: IReportHandler,
   immediately = true,
-  scoreConfig?: IScoreConfig
+  scoreConfig?: IScoreConfig,
+  onViewEnd?: ViewEndRegistrar
 ): void => {
   if (!isPerformanceObserverSupported()) {
     console.warn('browser do not support performanceObserver')
@@ -49,6 +99,9 @@ export const initINP = (
         duration: e.duration,
         name: e.name,
         target: e.target,
+        startTime: e.startTime,
+        processingStart: e.processingStart,
+        processingEnd: e.processingEnd,
       })
     }
   }
@@ -64,21 +117,21 @@ export const initINP = (
     }
     po?.disconnect()
 
-    if (store.has(metricsName.INP) || interactions.size === 0) return
-
+    if (interactions.size === 0) return
     const { value, record } = computeINPFromInteractions([...interactions.values()])
-    store.set(metricsName.INP, {
-      name: metricsName.INP,
-      value: {
-        eventName: record?.name,
-        targetCls: (record?.target as HTMLElement)?.className,
-        duration: roundByFour(value, 2),
-      },
-      score: calcScore(metricsName.INP, value, scoreConfig),
-    } as IMetrics)
+    store.set(metricsName.INP, toMetrics(value, record, scoreConfig))
     // 立即形态终值走紧急通道；批量形态由编排层 flush 取走
     if (immediately) report(store.get(metricsName.INP), true)
   }
+
+  // 视图结束（SPA 路由切换）：本视图的 INP 交编排层上报，交互从头累计
+  onViewEnd?.(() => {
+    if (po?.takeRecords) po.takeRecords().map(entryHandler)
+    if (interactions.size === 0) return undefined
+    const { value, record } = computeINPFromInteractions([...interactions.values()])
+    interactions.clear()
+    return store.set(metricsName.INP, toMetrics(value, record, scoreConfig), false)
+  })
 
   // INP 在 afterLoad 才注册，晚于编排层 flush 的监听：批量形态必须走定稿器，
   // 自己监听 hidden 的话 flush 先发快照、INP 才定稿
