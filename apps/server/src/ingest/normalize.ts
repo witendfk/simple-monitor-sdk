@@ -57,6 +57,8 @@ export interface NormalizedEvent {
     mechanism?: string
     /** 业务有没有处理它（H-06）：手动上报 true，全局处理器与框架错误处理器 false */
     handled?: boolean
+    /** 错误链（D-01）：由外到内；分组指纹只用外层错误 */
+    causes?: Array<{ message: string; name?: string; stackFrames: StackFrame[] }>
     stackFrames: StackFrame[]
     http?: {
       method?: string
@@ -110,6 +112,15 @@ function sanitizeBreadcrumbData(data: unknown): unknown {
   })
 }
 
+/** 堆栈帧的二次脱敏与截断兜底（外层错误与错误链的每一层共用）：帧数封顶，url / func 遮蔽凭证 */
+function sanitizeFrames(frames: StackFrame[] | undefined): StackFrame[] {
+  return (frames ?? []).slice(0, STACK_FRAMES_MAX).map((f) => ({
+    ...f,
+    url: typeof f.url === 'string' ? mask(f.url) : f.url,
+    func: typeof f.func === 'string' ? mask(f.func) : f.func,
+  }))
+}
+
 /** FNV-1a 32 位 → hex（比 SDK 的 java hashCode 冲突率低一个量级） */
 export function fingerprintHash(input: string): string {
   let hash = 0x811c9dc5
@@ -151,16 +162,18 @@ export function normalizeEnvelope(envelope: TransportEnvelope): NormalizeResult 
     if (event.kind === 'error') {
       // 二次脱敏先于指纹：分组基于脱敏后文本，跨 SDK 版本（出口脱敏与否）分组稳定
       const message = truncate(mask(event.error.message || '(empty)'), MESSAGE_MAX)
-      const stackFrames: StackFrame[] = (event.error.stackFrames ?? [])
-        .slice(0, STACK_FRAMES_MAX)
-        .map((f) => ({
-          ...f,
-          url: typeof f.url === 'string' ? mask(f.url) : f.url,
-          func: typeof f.func === 'string' ? mask(f.func) : f.func,
-        }))
+      const stackFrames = sanitizeFrames(event.error.stackFrames)
       const fingerprintSource = { ...event.error, message, stackFrames }
       const http = event.error.http
         ? (maskDeep(event.error.http) as NonNullable<ErrorEvent['error']['http']>)
+        : undefined
+      // 错误链（D-01）：每层与外层错误同一套脱敏与截断；服务端不信任 SDK 出口
+      const causes = event.error.causes?.length
+        ? event.error.causes.map((c) => ({
+            message: truncate(mask(c.message || '(empty)'), MESSAGE_MAX),
+            name: c.name ? mask(c.name) : undefined,
+            stackFrames: sanitizeFrames(c.stackFrames),
+          }))
         : undefined
       events.push({
         ...base,
@@ -179,6 +192,7 @@ export function normalizeEnvelope(envelope: TransportEnvelope): NormalizeResult 
           resourceKind: event.error.resourceKind,
           mechanism: event.error.mechanism,
           handled: event.error.handled,
+          ...(causes ? { causes } : {}),
           stackFrames,
           http,
         },

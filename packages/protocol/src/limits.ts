@@ -38,4 +38,6 @@ export const LIMITS = {
   /* ---- 信封上下文（H-02 丢弃账本）---- */
   /** context.dropped 条目数上限（事件类别 × 丢弃原因；SDK 侧账本到上限后并入 other 桶） */
   maxDropEntries: 64,
+  /** 错误链（error.causes）层数上限（SDK 侧到上限截断，保留靠外的层） */
+  maxErrorCauses: 5,
 } as const

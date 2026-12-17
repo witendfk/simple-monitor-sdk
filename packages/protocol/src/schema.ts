@@ -53,6 +53,16 @@ export const KNOWN_ERROR_TYPES = [
   'UNKNOWN',
 ] as const
 
+/**
+ * 错误链的一层（D-01，docs/SPEC.md §3.2）：外层错误带 `cause` 时，沿链由外到内各收一项。
+ * cause 不是 Error 时只有 message（字符串化）。
+ */
+export const ErrorCauseSchema = z.object({
+  message: z.string(),
+  name: z.string().optional(),
+  stackFrames: z.array(StackFrameSchema).max(LIMITS.maxStackFrames).optional(),
+})
+
 /** 错误事件载荷 */
 export const ErrorPayloadSchema = z.object({
   /** 错误类型，已知值见 KNOWN_ERROR_TYPES */
@@ -77,6 +87,8 @@ export const ErrorPayloadSchema = z.object({
   mechanism: z.string().optional(),
   /** 业务有没有处理它：手动上报缺省 true，全局处理器与框架错误处理器为 false；非异常类错误不带 */
   handled: z.boolean().optional(),
+  /** 错误链（D-01）：由外到内，最多 LIMITS.maxErrorCauses 层；一条事件承载整条链 */
+  causes: z.array(ErrorCauseSchema).max(LIMITS.maxErrorCauses).optional(),
   http: HttpPayloadSchema.optional(),
 })
 
@@ -300,6 +312,7 @@ export const TransportEnvelopeSchema = z.object({
 export type StackFrame = z.infer<typeof StackFrameSchema>
 export type HttpPayload = z.infer<typeof HttpPayloadSchema>
 export type ErrorPayload = z.infer<typeof ErrorPayloadSchema>
+export type ErrorCause = z.infer<typeof ErrorCauseSchema>
 export type PerfMetric = z.infer<typeof PerfMetricSchema>
 export type Breadcrumb = z.infer<typeof BreadcrumbSchema>
 export type MonitorEvent = z.infer<typeof EventSchema>

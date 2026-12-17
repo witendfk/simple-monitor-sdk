@@ -30,6 +30,8 @@ export class Options {
   allowUrls: (string | RegExp)[] = []
   /** 标准错误过滤（S1）：任一帧 URL 命中即丢弃（优先级高于 allowUrls） */
   denyUrls: (string | RegExp)[] = []
+  /** 关闭默认噪声忽略表（D-08）：默认 false，即默认表与 ignoreErrors 合并生效 */
+  disableDefaultIgnores: boolean = false
   /** consent 门控（S1）：true 时未 setConsent(true) 前行为/性能/API 域不发送，错误域不受限 */
   requireConsent: boolean = false
   /** 行为埋点域开关（默认全关，接入方显式开启——显式 API trackPageView 不受此限） */
@@ -54,6 +56,7 @@ export class Options {
       ignoreErrors,
       allowUrls,
       denyUrls,
+      disableDefaultIgnores,
       requireConsent,
       enableTraceId,
       filterXhrUrlRegExp,
@@ -99,6 +102,8 @@ export class Options {
     if (allowUrlsBound) this.allowUrls = allowUrlsBound
     const denyUrlsBound = this.bindPatternArray(denyUrls, 'denyUrls')
     if (denyUrlsBound) this.denyUrls = denyUrlsBound
+    validateOption(disableDefaultIgnores, 'disableDefaultIgnores', 'boolean') &&
+      (this.disableDefaultIgnores = !!disableDefaultIgnores)
     validateOption(requireConsent, 'requireConsent', 'boolean') &&
       (this.requireConsent = !!requireConsent)
     if (options.behavior && typeof options.behavior === 'object') {

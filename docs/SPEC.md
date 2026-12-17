@@ -46,15 +46,16 @@
 
 ### 2.3 手动 API
 
-| API                                       | 语义                                                      | 状态 |
-| ----------------------------------------- | --------------------------------------------------------- | ---- |
-| `log()`                                   | 分级日志上报                                              | ✅   |
-| `track(name, props)` / `time(name)`       | 自定义事件 / 测速；duration 非有限数/负数/超 24h 静默丢弃；props 入缓冲前做 JSON 归一（调用时刻的快照），带抛错 getter 的属性跳过 | ✅   |
-| `flush(timeout)`                          | 立即发出两个通道的全部缓冲，返回缓冲里的事件是否都被服务端确认（语义见 §2.1）；路由跳转前、单测断言前用 | ✅   |
-| `captureException` / `captureMessage`     | 手动异常上报                                              | 🚧   |
-| `setUser` / `setTag`                      | 全局属性附加                                              | 🚧   |
-| `ignoreErrors` / `allowUrls` / `denyUrls` | 标准错误过滤                                              | 🚧   |
-| consent mode                              | 未同意只采集错误不采集行为                                | 🚧   |
+| API                                       | 语义                                                                                                                                                                                                                                                                                                                                   | 状态 |
+| ----------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---- |
+| `log()`                                   | 分级日志上报                                                                                                                                                                                                                                                                                                                           | ✅    |
+| `track(name, props)` / `time(name)`       | 自定义事件 / 测速；duration 非有限数/负数/超 24h 静默丢弃；props 入缓冲前做 JSON 归一（调用时刻的快照），带抛错 getter 的属性跳过                                                                                                                                                                                                      | ✅    |
+| `flush(timeout)`                          | 立即发出两个通道的全部缓冲，返回缓冲里的事件是否都被服务端确认（语义见 §2.1）；路由跳转前、单测断言前用                                                                                                                                                                                                                                | ✅    |
+| `captureException` / `captureMessage`     | 手动异常上报                                                                                                                                                                                                                                                                                                                           | 🚧    |
+| `setUser` / `setTag`                      | 全局属性附加                                                                                                                                                                                                                                                                                                                           | 🚧    |
+| `ignoreErrors` / `allowUrls` / `denyUrls` | 标准错误过滤，与默认噪声忽略表合并生效；`disableDefaultIgnores` 关闭默认表                                                                                                                                                                                                                                                             | ✅    |
+| 默认噪声忽略表                            | 不配置也生效：`ResizeObserver loop limit exceeded` 与 `ResizeObserver loop completed with undelivered notifications` 两类消息；顶层帧来自浏览器扩展（`*-extension://`、`webkit-masked-url://`）的错误。只作用于自动采集，手动上报不受控；被它拦下的计入丢弃账本 `filter`。`Script error.` 不在其中——那是真实的跨域脚本错误，只是信息少 | ✅    |
+| consent mode                              | 未同意只采集错误不采集行为                                                                                                                                                                                                                                                                                                             | 🚧    |
 
 ## 3. 协议 v1（`@simple-monitor/protocol`）
 
@@ -85,18 +86,18 @@ zod schema 为单一事实来源，TS 类型由 zod 推导；SDK 发送端（生
 | `behavior` / `api` | 行为通道的行为 / 成功请求事件                                                                 |
 | `other`            | 类别无法判定（离线缓存里解析不出事件的信封），以及账本条目数到上限后新组合的并入桶            |
 
-| reason            | 丢弃点                                                                                                                             |
-| ----------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
-| `dedup`           | 同一去重键超过 `maxDuplicateCount`（§3.4 指纹分工）                                                                                |
-| `sample`          | 采样未命中：perf 逐事件；behavior / api 按会话（§3.4 采样）                                                                        |
-| `filter`          | `ignoreErrors` / `allowUrls` / `denyUrls`、`filterXhrUrlRegExp`、`beforeDataReport` 钩子否决或抛错、`configReportUrl` 钩子取消发送 |
-| `consent`         | `requireConsent` 下未授予期间的行为 / 性能 / 成功请求事件                                                                          |
-| `budget`          | 行为事件超出单会话采集预算（§3.3）                                                                                                 |
-| `queue_overflow`  | 发送缓冲超出单组上限，丢最旧                                                                                                       |
-| `cache_overflow`  | 离线缓存到 50 条上限，淘汰最旧的一封                                                                                               |
-| `offline_expired` | 离线缓存超过 3 天过期                                                                                                              |
-| `rejected`        | 服务端 4xx（非 429 / 503）拒收，整批丢弃                                                                                           |
-| `serialize`       | 信封组装或序列化失败，整批丢弃                                                                                                     |
+| reason            | 丢弃点                                                                                                                                                     |
+| ----------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `dedup`           | 同一去重键超过 `maxDuplicateCount`（§3.4 指纹分工）                                                                                                        |
+| `sample`          | 采样未命中：perf 逐事件；behavior / api 按会话（§3.4 采样）                                                                                                |
+| `filter`          | 默认噪声忽略表（§2.3）、`ignoreErrors` / `allowUrls` / `denyUrls`、`filterXhrUrlRegExp`、`beforeDataReport` 钩子否决或抛错、`configReportUrl` 钩子取消发送 |
+| `consent`         | `requireConsent` 下未授予期间的行为 / 性能 / 成功请求事件                                                                                                  |
+| `budget`          | 行为事件超出单会话采集预算（§3.3）                                                                                                                         |
+| `queue_overflow`  | 发送缓冲超出单组上限，丢最旧                                                                                                                               |
+| `cache_overflow`  | 离线缓存到 50 条上限，淘汰最旧的一封                                                                                                                       |
+| `offline_expired` | 离线缓存超过 3 天过期                                                                                                                                      |
+| `rejected`        | 服务端 4xx（非 429 / 503）拒收，整批丢弃                                                                                                                   |
+| `serialize`       | 信封组装或序列化失败，整批丢弃                                                                                                                             |
 
 `kind` 与 `reason` 的已知值是开放集合：schema 里是开放 string，新增取值不需要升版本。不记账的丢弃是「没有产生事件」或配置意图，不是丢数据——`disabled`、`silentXxx`、`track()` 的非法入参、`destroy()` 清掉的缓冲。
 
@@ -117,6 +118,7 @@ zod schema 为单一事实来源，TS 类型由 zod 推导；SDK 发送端（生
 
 // ErrorPayload: type / message / name? / level? / stackFrames?[{url,func,line,column}] /
 //   errorId?(SDK 流量去重) / componentName? / resourceKind? / mechanism? / handled? /
+//   causes?[{ message, name?, stackFrames? }]（错误链，由外到内） /
 //   http?: { method?, url?, status?, elapsedTime?, traceId?, reqData?, responseText? }
 ```
 
@@ -133,22 +135,27 @@ zod schema 为单一事实来源，TS 类型由 zod 推导；SDK 发送端（生
 
 `mechanism` 同样是开放 string。✅（2026-12-16）
 
+`error.causes` 是错误链：捕获到的错误带 `cause` 时，沿 `cause` 链最多取 5 层（`LIMITS.maxErrorCauses`），由外到内排列，每项 `{ message, name?, stackFrames? }`。一条事件承载整条链，不拆成多条事件——拆了同一个失败会被数成多个错误，去重预算也要按层重复扣。`cause` 不是 Error 时同样收一项，只有 `message`（字符串化）。链上有环、或读取 `cause` 时抛错，取到那一层为止。✅（2026-12-17）
+
 ### 3.3 LIMITS（结构约束进 schema，语义约束两端各自截断）
 
 「规格值」列为规范上限；实现偏差只出现在「现状偏差」列并指向 [CURRENT §3.3](./tasks/CURRENT.md)——偏差修复勾销后须清空偏差列、必要时回改规格值，规格列保持纯规范。
 
-| 字段                      | 规格值（LIMITS）                                                            | 现状偏差（→CURRENT §3.3）              |
-| ------------------------- | --------------------------------------------------------------------------- | --------------------------------------- |
-| message                   | 1024 个 UTF-16 字符                                                         | —                                       |
+字符串类上限指**截断之后的总长**：SDK 截断时加的标记（`:已截断`）算在上限里，截完的总长不超过规格值。服务端的硬截断只对旧版本 SDK 的超限数据生效，不会把标记切成半句。✅（2026-12-17，C-28）
+
+| 字段                      | 规格值（LIMITS）                                                            | 现状偏差（→CURRENT §3.3）                                           |
+| ------------------------- | --------------------------------------------------------------------------- | ------------------------------------------------------------------- |
+| message                   | 1024 个 UTF-16 字符                                                         | —                                                                   |
 | stack                     | 32KB（SDK 目标上限）                                                        | 服务端总量截断未覆盖（面包屑/http 已随 2026-10-10 批次对齐 LIMITS） |
-| HTTP reqData/responseText | 2048 个 UTF-16 字符                                                         | —                                       |
-| 面包屑单条                | data 序列化后 512 个 UTF-16 字符，≤50 条（钳制 [1,50]）                     | —                                       |
-| behavior name             | 128 字符                                                                    | —                                       |
-| trackProps                | 序列化 ≤2048B 且键数 ≤32；代码埋点、声明式入口与 `data-track-props` 同规则  | —                                       |
-| 单会话 behavior 事件      | 采集预算 500 条（仅计行为事件，到限丢新）；待发送缓冲超限丢最旧             | —                                       |
-| 接入层 body               | JSON 256KB（/api/sourcemaps 独立 20MB）；gzip 压缩输入 1MB、解压输出 2MB    | —                                       |
-| beacon 信封               | >64KB 按 UTF-8 字节拆批，每个事件恰好进入一个分片                           | —                                       |
-| context.dropped           | ≤64 条（事件类别 × 原因；到上限后新组合并入 `other`）                       | —                                       |
+| HTTP reqData/responseText | 2048 个 UTF-16 字符                                                         | —                                                                   |
+| 面包屑单条                | data 序列化后 512 个 UTF-16 字符，≤50 条（钳制 [1,50]）                     | —                                                                   |
+| behavior name             | 128 字符                                                                    | —                                                                   |
+| trackProps                | 序列化 ≤2048B 且键数 ≤32；代码埋点、声明式入口与 `data-track-props` 同规则  | —                                                                   |
+| 单会话 behavior 事件      | 采集预算 500 条（仅计行为事件，到限丢新）；待发送缓冲超限丢最旧             | —                                                                   |
+| error.causes              | ≤5 层（到上限截断，保留靠外的层）                                           | —                                                                   |
+| 接入层 body               | JSON 256KB（/api/sourcemaps 独立 20MB）；gzip 压缩输入 1MB、解压输出 2MB    | —                                                                   |
+| beacon 信封               | >64KB 按 UTF-8 字节拆批，每个事件恰好进入一个分片                           | —                                                                   |
+| context.dropped           | ≤64 条（事件类别 × 原因；到上限后新组合并入 `other`）                       | —                                                                   |
 
 ### 3.4 三份规格
 

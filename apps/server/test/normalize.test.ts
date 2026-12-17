@@ -239,4 +239,27 @@ describe('协议加性扩展的保留（H-02 / H-03 / H-06）', () => {
     expect('sampleRates' in bare).toBe(false)
     expect('dropped' in bare).toBe(false)
   })
+
+  it('error.causes 保留并脱敏（D-01）；没带时不带', () => {
+    const env = envelopeFixture()
+    const rawError = (env.events[0] as { error: Record<string, unknown> }).error
+    rawError.causes = [
+      {
+        message: 'phone 13812345678',
+        name: 'TypeError',
+        stackFrames: [{ url: 'http://x.com/a.js?token=secret9', func: 'f', line: 1, column: 2 }],
+      },
+    ]
+
+    const errorEvent = normalizeEnvelope(env).events[0]
+    const causes = errorEvent.error?.causes
+    const s = JSON.stringify(causes)
+    expect(s).not.toContain('13812345678')
+    expect(s).not.toContain('secret9')
+    expect(causes).toHaveLength(1)
+    expect(causes![0].name).toBe('TypeError')
+    expect(causes![0].stackFrames[0]).toMatchObject({ func: 'f', line: 1, column: 2 })
+
+    expect('causes' in normalizeEnvelope(envelopeFixture()).events[0].error!).toBe(false)
+  })
 })

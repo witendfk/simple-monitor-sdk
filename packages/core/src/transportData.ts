@@ -32,6 +32,7 @@ import {
 } from '@simple-monitor/utils'
 import { createErrorId } from './errorId'
 import { isManualCapture } from './manualCapture'
+import { isDefaultIgnored } from './defaultIgnores'
 import { SDK_VERSION, SDK_NAME } from '@simple-monitor/shared'
 import { toErrorEvent, toPerfEvent, buildEnvelope, type EnvelopeContext } from './envelope'
 import { BatchSender } from './batchSender'
@@ -472,9 +473,18 @@ export class TransportData implements ITransportData {
    * 标准错误过滤（S1）：ignoreErrors 匹配 message；denyUrls 任一帧命中即弃；
    * allowUrls 设置后要求至少一帧命中。只作用于自动采集——手动 capture 经
    * markManualCapture 标记后直接放行（显式调用是明确意图）。
+   * 默认噪声忽略表（D-08）同样只管自动采集，在用户规则之前判。
    */
   private passesErrorFilters(data: ReportDataType): boolean {
     if (isManualCapture(data)) return true
+    // 只看出错位置那一帧（堆栈第一帧）：扩展只出现在更深的帧里，说明是扩展调用了页面代码、错在页面，照常上报
+    if (!this.options.disableDefaultIgnores) {
+      const top = Array.isArray(data.stack)
+        ? (data.stack[0] as { url?: unknown } | undefined)
+        : undefined
+      const topUrl = typeof top?.url === 'string' ? top.url : ''
+      if (isDefaultIgnored(String(data.message ?? ''), topUrl)) return false
+    }
     const { ignoreErrors, allowUrls, denyUrls } = this.options
     const message = String(data.message ?? '')
     if (ignoreErrors.some((p) => matchesPattern(message, p))) return false

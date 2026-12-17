@@ -41,6 +41,11 @@ export interface InitOptions
   allowUrls?: (string | RegExp)[]
   /** 标准错误过滤：任一堆栈帧 URL 命中即丢弃（优先级高于 allowUrls，S1） */
   denyUrls?: (string | RegExp)[]
+  /**
+   * 关闭默认噪声忽略表（默认 false，即默认表生效）。默认表拦下 ResizeObserver loop 两类消息与
+   * 顶层帧来自浏览器扩展的自动采集错误，与 ignoreErrors 合并生效；被拦下的计入丢弃账本（D-08）
+   */
+  disableDefaultIgnores?: boolean
   /** consent 门控：开启后未 setConsent(true) 前只发送错误域，行为/性能/API 域静默不采（S1） */
   requireConsent?: boolean
   /**

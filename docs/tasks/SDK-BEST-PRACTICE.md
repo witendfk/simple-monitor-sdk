@@ -84,7 +84,10 @@
 - **`NaN` 上了 wire 就是 `null`**：数值字段写出前只收有限数（`Number.isFinite`）。接收端 schema 用 `.min(0).max(1)` 一类的范围约束，`null` 会被拒收，整包连坐。
 - **读线上形态的信封**：`test/core/helpers/wire.ts`（`stubFetch()` 加 `sentEnvelopes()`；顺带关掉 `CompressionStream`，否则 body 是 gzip 不是字符串）。**内存版 IndexedDB**：`test/core/helpers/fakeIdb.ts`（`installFakeIdb()`），结果走微任务异步交付，假时钟下照常推进。
 - **`BatchSender` 的缓冲要靠在途请求「卡住」才会涨到上限**：同组请求在途期间事件照样入队。验 `queue_overflow` 时让 fetch 桩挂起（返回一个手动 resolve 的 Promise），再入队到 100 条以上。
-- **量体积增长的来源不要动工作区的源码**：要看注释占多少，只读现有产物（`packages/<pkg>/dist/index.mjs`，体积门禁量的就是它，不是 `index.js`）去掉注释再压；要按段比对旧版，用 `git worktree` 或 `git show` 导出到仓库外单独构建。
+- **量体积增长的来源不要动工作区的源码**：要看注释占多少，只读现有产物（`packages/<pkg>/dist/index.mjs`，体积门禁量的就是它，不是 `index.js`）去掉注释再压；要按段比对旧版，用 `git worktree` 或 `git show` 导出到仓库外单独构建。worktree 里装依赖用 `pnpm install --frozen-lockfile --offline --ignore-scripts --filter <包>...`，走本地存储，秒级完成；量完 `git worktree remove`。
+- **用真实错误做端到端用例时，栈帧位置要和原始文本对照，不要预设地址的形态**：vitest 下帧地址是不带协议的绝对路径（`at /Users/…/x.test.ts:12:9`），和浏览器里的 `https://` 不同。对照的办法是从 `err.stack` 文本里取出那一帧的 `url:line:column`（正则写在用例里，不依赖被测的解析器）。批 4 第 1 组就是这样抓到 C-29 的。
+- **断言「没带这个字段」用 `'key' in obj`**（比 `toBeUndefined()` 严）：值为 `undefined` 的键 `in` 也是 `true`。于是实现侧要真的不留键——对象字面量里写 `...(x ? { x } : {})`，不要写 `x: maybeUndefined`。
+- **`lint:ci` 的警告预算是 146 条，现值刚好用满**：新代码和用例里每个 `any` 都会让门禁红。用例里喂脏数据用 `as never` 或 `as unknown as T`；回调参数写显式类型（测试文件不过类型检查，隐式 `any` 不会被 typecheck 拦，但会被 lint 计数）。
 
 ### 4.1 P1 纯函数（表驱动）
 
@@ -587,6 +590,27 @@ describe('P7 协议契约', () => {
   - 验收（P3）：`sampleRate: NaN` 下发一条性能数据，信封照常发出且带 perf 事件；`trackSampleRate: NaN` 下 `track()` 的事件照常入队；`apiSampleRate: NaN` 时生效值仍是默认的 0.1；传 0 仍然有效（全不采）。
   - 结果（2026-12-17）：验收全绿，用例在 `test/core/sampleRates.test.ts`。
 
+- [x] **C-27 旧版 Firefox 上整条错误上报丢失**（实测；做批 4 的 D-07 写用例时发现，不在原清单；CURRENT §4.2 原记为「extractErrorStack gecko 空栈分支」）
+  - 位置：`packages/utils/src/parser.ts`（Gecko 分支的 `columnNumber` 回落）
+  - 问题：回落写在帧解析出来之前——往还是空数组的 `frames[0]` 上写列号，直接抛 `TypeError: Cannot set properties of undefined (setting 'column')`，整条错误丢。触发条件是 Firefox 的堆栈文本没有列号：现代 Firefox 自带列号，走不到这里，一直没暴露。修复前实测：给一条没有列号的 Gecko 堆栈加 `columnNumber`，`extractErrorStack` 抛错。
+  - 修复：回落挪到帧解析出来之后，只补顶层帧；eval 帧不补（它的位置是 eval 调用点，与这个列号无关）。
+  - 验收（P1）：见 D-07 的 Gecko 组。
+  - 结果（2026-12-17）：验收红转绿。变异核对：回落整个去掉 / eval 帧也回落 / 非顶层帧也回落 / 不加 1，四条各自至少红一条用例。
+
+- [x] **C-28 截断标记顶破长度上限**（实测；做批 4 的 D-01 写「出口截断同样作用于每一层」时发现，不在原清单）
+  - 位置：`packages/utils/src/string.ts`（`interceptStr`）
+  - 问题：截断结果是「前 N 个字符 + `:截取前N个字符`」，总长比上限多 11 个字符——message 上限 1024，线上是 1035。服务端落库前再硬截到 1024，标记被切成半句（`:截取前1024个字`）。凡是走到截断的字段都这样：message、http 正文、面包屑 data、`maskDeep` 的字符串上限、点击元素的文本。既有用例把上界写成「小于 1100」，等于默认了这一点。
+  - 修复：标记改成不带数字的 `:已截断`，并且计入上限——截完之后的总长恰好等于上限，内容少留标记那么长。上限小到连「一个字符 + 标记」都放不下时只截不加标记。对外可见的变化只有标记文本；没有调用方依赖标记里的数字（全仓搜过，断言只有一处，已改）。
+  - 验收（P1，`test/utils/interceptStr.test.ts`）：不超长 / 恰好等于上限原样返回；超长时总长恰好等于上限、内容是原文前缀；小上限不超长；幂等；非字符串返回空串。出口层（`test/core/envelope.test.ts`）把 message 与面包屑 data 的上界收紧到 `LIMITS` 的值。
+  - 结果（2026-12-17）：验收红转绿（修复前 1024 / 512 / 50 三个上限分别是 1035 / 522 / 59）。变异核对：标记不占上限 / 等于上限也截 / 小上限边界，三条各自至少红一条用例。
+
+- [x] **C-29 V8 没有函数名的帧被整帧丢弃**（实测；做批 4 的 D-01 用真实错误写端到端用例时发现，不在原清单）
+  - 位置：`packages/utils/src/parser.ts`（`parseStackLines`）
+  - 问题：V8 对没有函数名的帧不加括号——`at http://x/app.js:1:2`、`at /app/server.js:1:2`，顶层脚本和匿名回调都是这个形态。解析器的 V8 正则强制要求括号，这种帧只有地址恰好是 `http(s)://` / `file://` 时才被 WinJS 那条正则接住；绝对路径、`webpack-internal:///`、`chrome-extension://` 的没有任何分支认，整帧丢掉。丢的往往就是抛错的那一帧，服务端指纹、SDK 去重键、默认噪声忽略表（看顶层帧地址）都跟着看错帧。修复前实测：vitest 里在箭头函数中创建的错误，解析结果的第一帧是测试框架内部的文件。
+  - 修复：无函数名的帧单列一条正则——`at ` 后面直接是位置，不限定协议（顺带覆盖相对路径，小程序堆栈是这个形态）。没有位置的行（`at <anonymous>`）照旧不算帧。
+  - 验收（P1 表驱动 + 真实样本）：https / 绝对路径 / Windows / 相对路径 / webpack-internal / 扩展地址六种无函数名帧，函数名记 `UNKNOWN_FUNCTION`、位置照常；匿名回调里抛出的真实 V8 堆栈，第一帧与原始文本一致；从堆栈文本解析出的扩展顶层帧，默认噪声忽略表认得出（D-08 的端到端）。
+  - 结果（2026-12-17）：验收红转绿。变异核对：分支去掉 / 列号丢掉 / 退回只认 http 与 file 协议，三条各自至少红 8 条用例。函数名置空那条存活，是等价变异（循环末尾本来就把空函数名归一成 `UNKNOWN_FUNCTION`）。
+
 ### 5.2 批 2：传输与生命周期
 
 补齐「不丢」的最后几块。
@@ -724,9 +748,15 @@ describe('P7 协议契约', () => {
 
 ### 5.4 批 4：诊断力
 
-- [ ] **D-01 `cause` 链**（对行）
+- [x] **D-01 `cause` 链**（对行）
   - 问题：没有 `.cause` 处理，没有关联错误。
   - 验收（P1 + P3）：`new Error('b', { cause: new Error('a') })` 产出两条关联错误；深度上限 5；`a.cause = a` 不死循环。
+  - 与验收的出入：不是「两条事件」，是**一条事件承载整条链**——`error.causes`，由外到内，每项 `{ message, name?, stackFrames? }`。拆成两条的话，同一个失败会被数成两个错误，去重预算也要按层重复扣。层数上限 `LIMITS.maxErrorCauses`（5，到上限保留靠外的层）。`cause` 不是 Error 时同样收一项、只有 message（字符串化）。链上有环、或读 `cause` 时抛错，取到那一层为止。
+  - 提取只在 `extractErrorStack` 一处，全局处理器、框架适配器、`captureException`、`log({ ex })` 都经过它。去重键不变；服务端指纹只用外层错误。
+  - 隐私：每一层的 message / name / 帧走与外层错误相同的出口脱敏与截断，服务端 `normalizeEnvelope` 再做一遍二次脱敏。
+  - 结果（2026-12-17）：验收全绿。用例：`test/utils/errorCauses.test.ts`（9 条：链的形态、深度、自环与互环、非 Error、读 `cause` 抛错、无 `cause`、`cause` 无堆栈、外层无堆栈、外层堆栈认不出）、`test/core/errorCauses.test.ts`（6 条端到端，读 fetch 桩里的信封）、`test/protocol/schema.test.ts`（1 条：解析后保留，超过 5 层与缺 message 拒收）、`apps/server/test/normalize.test.ts`（1 条）、`test/browser/errorMechanism.test.ts`（1 条：`window` 错误事件带出的链）、`test/core/envelope.test.ts`（1 条：出口截层与逐层脱敏）。变异核对 18 条（提取 7 条、出口映射 5 条、服务端投影 4 条、协议 2 条）全部被杀死。
+  - 用真实错误写端到端用例时抓到 C-29（无函数名的帧被解析器丢掉）与 C-28（截断标记顶破上限），一并修了。
+
 - [ ] **D-02 Vitals 归因**（对行）
   - 位置：`packages/web-performance/src/metrics/getLCP.ts`（无元素）、`getINP.ts:72`（只有目标 class）、`getCLS.ts`
   - 验收（单指标层级，fake entry 带 `element`）：LCP 的 `detail` 有元素选择器、资源 URL 和三个子阶段；CLS 有最大偏移元素；INP 有目标选择器和三阶段耗时（输入延迟、处理、呈现延迟）。
@@ -745,11 +775,17 @@ describe('P7 协议契约', () => {
   - 位置：`packages/browser/src/behaviors.ts:219-227`
   - 问题：只在 init 和 load 扫描一次，注释却写「轮询扫描」；还向宿主 DOM 写 `data-expose-done` 属性。
   - 验收（P6）：load 后动态插入 `[data-expose]` 并让 IntersectionObserver 桩报告相交，600ms 后 1 条 expose；宿主 DOM 无新增属性。
-- [ ] **D-07 堆栈解析测试**（对行；实测 V8 与 JSC 的基本帧可解析）
+- [x] **D-07 堆栈解析测试**（对行；实测 V8 与 JSC 的基本帧可解析）
   - 位置：`packages/utils/src/parser.ts`；`test/utils/` 下没有它的测试。
   - 验收（P1 表驱动）：V8（含 `async` 帧和 eval 帧）、JSC（`@` 形式、`[native code]`、eval 帧）、Gecko（含 `columnNumber` 回落）三组 fixture，每帧断言 url、func、line、column。
-- [ ] **D-08 默认噪声忽略表**（对行）
+  - 结果（2026-12-17）：验收全绿，用例 `test/utils/stackParser.test.ts`（19 条）。两类样本：静态 fixture 覆盖 V8（常规 / 构造 / async / webpack / file 协议、无函数名帧的六种地址、原生帧、eval 帧）、JSC（`@` 形式、代码类型当函数名、匿名帧、`[native code]`）、Gecko（带列号、匿名、eval、`columnNumber` 回落）；运行时生成的真实 V8 堆栈（同步、async、eval、匿名回调）逐帧与原始文本的行列号对照——静态样本是照格式手写的，真实样本用来证明格式确实长这样。
+  - 解析本身没有需要改的地方：三种引擎的常规帧与 eval 帧，修复前就对。用例抓到的是三个缺口，一并修了：C-27（回落抛错，整条错误丢）、C-29（无函数名的帧被丢）；另外 `<anonymous>`、`[native code]` 原来当成真实地址原样报上去，改成 `null`。
+  - 没覆盖：JSC 的 eval 帧（没拿到可靠样本，不凭印象写 fixture）。
+- [x] **D-08 默认噪声忽略表**（对行）
   - 验收（P3）：不配 `ignoreErrors` 时，`ResizeObserver loop limit exceeded` 和 `chrome-extension://` 来源的错误不上报；用户配置时与默认表合并。
+  - 收什么：只有两类公认没有诊断价值的噪声——`ResizeObserver loop …` 两类消息（整条消息匹配，兼容 `Uncaught ` 前缀与结尾句号）；顶层帧来自浏览器扩展的错误（`chrome-extension` / `moz-extension` / `safari-web-extension` 等，以及 WebKit 的 `webkit-masked-url://`）。`Script error.` 不收——那是真实的跨域脚本错误，只是信息少，修法在页面（给 script 加 `crossorigin`）。
+  - 怎么生效：只作用于自动采集，手动上报不受影响（业务自己决定要报的）。先于用户的 `ignoreErrors` 判定，命中计入丢弃账本（`error × filter`），接收端看得到少了多少。只看顶层帧：扩展只出现在更深的帧里，说明是扩展调用了页面代码、错在页面，照常上报。`disableDefaultIgnores: true` 关闭整张表，用户的 `ignoreErrors` 仍然生效。
+  - 结果（2026-12-17）：验收全绿，用例 `test/core/defaultIgnores.test.ts`（22 条：端到端 8 条——从 fetch 桩里读信封并核对账本，`isDefaultIgnored` 表驱动 14 条）。变异核对 11 条（规则 5 条、接线 5 条、选项绑定 1 条）全部被杀死。
 - [ ] **D-09 手动上报的上下文与手动面包屑**（对行）
   - 位置：`packages/core/src/external.ts:22-26`
   - 修复：`CaptureHint` 加 `extra`、`tags`、`fingerprint`；新增 `client.addBreadcrumb()` 并从门面转出。
@@ -854,7 +890,7 @@ ADR-10 两步走：`packages/wx` 原生微信包打底，`packages/uniapp` 适�
   - 验收（`apps/server/test/pg-metadata.test.ts`）：`upsertIssues(KEY, [fp × 3])` 不抛，只剩 1 行，`first_seen` 取最小。
 - [ ] **S-03 协议新字段的承运**（对行）
   - 验收（`apps/server/test/normalize.test.ts`）：`normalizeEnvelope` 保留 H-02、H-03、H-06、D-09 新增的字段。
-  - 进度（2026-12-17）：H-02 / H-03 / H-06 三项的字段已保留（`error.mechanism` / `handled` 落到归一化事件上，`context.sampleRates` / `dropped` 保留在归一化结果里；落库列未扩展）。剩 D-09 的字段，随 D-09 收口。
+  - 进度（2026-12-17）：H-02 / H-03 / H-06 三项的字段已保留（`error.mechanism` / `handled` 落到归一化事件上，`context.sampleRates` / `dropped` 保留在归一化结果里；落库列未扩展）。D-01 的 `error.causes` 同样落到归一化事件上（每层与外层错误同一套二次脱敏；没带时不留键）。剩 D-09 的字段，随 D-09 收口。
 - [ ] **S-04 CI 加 ClickHouse 与 Postgres 容器**（对行）
   - 位置：`.github/workflows/ci.yml` 无 services；`apps/server/test/ch-equivalence.test.ts:111`、`pg-metadata.test.ts:19` 是 `skipIf(!URL)`。
   - 验收：CI 日志里两组各 5 条用例执行而不是 skipped；等价性用例扩到 `visitsReport`、`apiMonitorReport`、`traceLookup`、`errorDetail`。
@@ -880,6 +916,7 @@ ADR-10 两步走：`packages/wx` 原生微信包打底，`packages/uniapp` 适�
   - 第六次显式上调（批 2 第 3 组，L-05）：browser 7808 → 8416（实测 8239 B）；新增两个入口 `browser/precollect`（实测 504 B，限值 576）、`web/loader`（实测 131 B，限值 208），均按 `computeLimit` 计算。browser 涨的 593 B 是预采集的回放：error 事件分流的复用、队列的封存与回放、三条错误通道认回放信封并覆盖时间戳。预采集模块本身没有进主入口——只有键名常量被引用，函数被摇掉了。两个新入口的体积大头是注释（预采集模块零依赖，逻辑只有几十行）。
   - 第七次显式上调（批 3 第 1 组）：core 24848 → 25312（实测 24804 B），按 `computeLimit` 计算。门禁当时是绿的，但余量 44 B 低于规则余量 496 B，一并重定。增长来自两类信封共用的基座、会话级采样（分桶与雪崩混合）、去重键的两个辅助函数。`shared` 实测 145 → 153 B（版本常量的回落判断），限值不动。
   - 第八次显式上调（批 3 第 2 组）：core 25312 → 27712（实测 27158 B）、protocol 3808 → 4272（实测 4176 B）、browser 8416 → 8496（实测 8325 B）；react 912 → 944、vue 752 → 784、web/react 928 → 944、web/vue 768 → 784（实测未变，是前几组涨的，门禁当时是绿的没回调，这次按 `computeLimit` 一并对齐）。core 与 protocol 超限。增长对应丢弃账本（账本类、各丢弃点的记账、通道与缓存的接线）、采样率上报、错误来源标记；protocol 是两个 schema 与两个可选字段。这次没有按段比对旧版构建（量旧版要检出旧源码；这种办法已经不用，见 §4.0），只读现有产物量了注释占比：core 32% → 33%，和 2026-12-15 的记录持平，增长不是注释撑大的；protocol 的产物里注释占 56%。
+  - 第九次显式上调（批 4 第 1 组）：core 27712 → 28272（实测 27716 B）、protocol 4272 → 4400（实测 4311 B）、utils 7584 → 8224（实测 8057 B），均按 `computeLimit` 计算。三个包都超限。这次按 §4.0 的办法在仓库外用 `git worktree` 构建了 HEAD 版本，新旧产物逐包对比（同一压缩方法）：带注释 utils 7425 → 8057（+632）、core 27158 → 27716（+558）、protocol 4176 → 4311（+135）；去掉注释后 utils +565、core +413、protocol +39——**增长大头是代码，不是注释**（与第八次不同：这次注释只涨 67 / 145 / 96 B）。去注释后的产物 diff 核过，新增的就是本组的代码：utils 净增 82 行（cause 链提取、无函数名帧、伪地址归一、列号回落、截断标记），core 新增 35 行（默认忽略表与判定、`causes` 出口映射、过滤入口、选项绑定），没有重复代码或多余依赖混入。utils 涨幅 8.5%——cause 链与堆栈解析两项都在这个包里。
   - 待看的死代码（L-07 核对时发现，未动，归上面的瘦身后续）：`packages/utils/src/interceptor.ts` 的 `replaceTrackable` / `restoreMethod` / `isMethodReplaced` 全仓没有调用方；`packages/utils/README.md` 还写着 `setFlag` / `getFlag`，这两个函数已经不存在。
   - 未做（独立决定，会改变全部包的度量基准）：产物剥离注释。量纲是「用户下载的字节」，注释不该计入；怎么剥（构建期压空白 / 后处理 / 是否顺带压缩标识符）有取舍，产物的可读性会受影响。做的话 12 个入口的限值要整体重定，单独成一个提交。
 - [ ] **S-06 LICENSE 文件缺失**（对行）
@@ -890,12 +927,12 @@ ADR-10 两步走：`packages/wx` 原生微信包打底，`packages/uniapp` 适�
 
 | 批次                              | 条数 | 完成 |
 | --------------------------------- | ---- | ---- |
-| 批 1 正确性                       | 26   | 26   |
+| 批 1 正确性                       | 29   | 29   |
 | 批 2 传输与生命周期               | 7    | 7    |
 | 批 3 口径                         | 7    | 7    |
-| 批 4 诊断力                       | 9    | 0    |
+| 批 4 诊断力                       | 9    | 3    |
 | 服务端与门禁最小集                | 6    | 1    |
 | 批 5 对外能力                     | 11   | 0    |
 | 批 6 小程序                       | 10   | 0    |
 
-C-26 做于批 3 第 2 组，记在批 1。
+C-26 做于批 3 第 2 组，记在批 1；C-27 / C-28 / C-29 做于批 4 第 1 组，记在批 1。

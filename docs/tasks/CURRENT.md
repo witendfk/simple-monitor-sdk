@@ -13,7 +13,7 @@
 | 维度         | 状态                                                                                                     |
 | ------------ | -------------------------------------------------------------------------------------------------------- |
 | 里程碑       | M0-M7 基础能力已落地；§3.3 收口（6/7）；M7.5 P1/P2/P3 完成（P3 含浏览器验收盘）；P5a/b/c 完成（性能 tabs+排行/概览密度/SourceMap 页/面包屑人话化）；**S1 手动能力完成待提交**；进行中**演示剧场**（Phase A 载体重构 → B 核心补强 → C 生产形态 → D 叙事） |
-| 测试         | 535 passed / 10 skipped（2026-12-17，本机 Node 20）；CI 执行 typecheck×3 / lint / build / size / test + conformance + node14-smoke                         |
+| 测试         | 604 passed / 10 skipped（2026-12-17，本机 Node 20；conformance 另 1 条）；CI 执行 typecheck×3 / lint / build / size / test + conformance + node14-smoke                         |
 | 需求基线     | [PRD](../PRD.md) v1.0.0；Web 核心产品为当前交付线，AI 与小程序不阻塞首发                                 |
 | 开放 P0      | SDK 侧 0 条（fetch 丢请求头、脱敏绕过、性能重复上报、门面丢 score 已于 2026-12-15 修复；fetch 采样的克隆体被回收时取消业务原响应 C-24 于 2026-12-15 发现并修复，影响面是 Node 自带 fetch + window 的环境）+ 服务端最小集 2 条，清单见 [SDK-BEST-PRACTICE](./SDK-BEST-PRACTICE.md)（2026-12-15 全仓评审；权限分离与隐私旁路已闭合的结论不变）                        |
 | npm 发布     | 搁置（注册被反滥用拦截，找他人账号；流程就绪见 PUBLISH.md）                                              |
@@ -100,7 +100,7 @@
 ### 4.2 P2 挂账（按域概括；修复时逐条到源码定位，按 SOP 先写验收条件）
 
 - **死代码/配置契约**：信封 referrer/viewport 未接线；beaconPost/xhrPost 生产零调用；core/logger.ts 整文件与 utils 15+ 死导出（silentHashchange、silentWxOnUnhandledRejection / silentMiniRoute、useImgUpload / trackKey / imgRequest、shared 零引用常量与两份 ERROR_TYPE_RE 已于 2026-12-15 清理，见 SDK-BEST-PRACTICE C-23）；utils 的 `replaceTrackable` / `restoreMethod` / `isMethodReplaced` 全仓无调用方，utils README 还写着已不存在的 `setFlag` / `getFlag`（2026-12-16 做 L-07 时发现，未动）
-- **健壮性边界**：validateOption NaN 穿透（限流阈值；sampleRate 一项已随 C-26 修复）；extractErrorStack gecko 空栈分支；INP Map 滞留 DOM 引用；bfcache pageshow 未 once；CCP completeQueue 无界 / isIncludeArr 不计重数 / lazy 图片永不产出；Vue 非 Error 脏上报；SVG 资源误报 JS 错误（待确认）；React 无 silent 开关；collectDeviceInfo 单层 try；domReplace 节流异常隔离；自定义打点信封通道静默丢失；logger 默认 enabled=false 使 error 级全静默；面包屑 push 每次 sort O(n log n)
+- **健壮性边界**：validateOption NaN 穿透（限流阈值；sampleRate 一项已随 C-26 修复）；~~extractErrorStack gecko 空栈分支~~（已随 C-27 修复，2026-12-17）；INP Map 滞留 DOM 引用；bfcache pageshow 未 once；CCP completeQueue 无界 / isIncludeArr 不计重数 / lazy 图片永不产出；Vue 非 Error 脏上报；SVG 资源误报 JS 错误（待确认）；React 无 silent 开关；collectDeviceInfo 单层 try；domReplace 节流异常隔离；自定义打点信封通道静默丢失；logger 默认 enabled=false 使 error 级全静默；面包屑 push 每次 sort O(n log n)
 - **服务端**：二次截断只做一半（stack 32KB/面包屑 512B/httpBody）；RedisRateLimiter INCR/EXPIRE 非原子；error_spike 基线含观测窗口；MemoryQueue 缓冲无界；affectedSessions 乱序虚增；PROJECTS_JSON 解析失败静默回落 demo（~~CH 写入/查询时区格式不一致~~ 已随 2026-10-12 infra 冒烟实锤修复：toClickHouseDateTime）；**单管理员多项目 membership 歧义**（2026-10-14 冒烟发现：历次冒烟不同 PROJECTS_JSON 累计绑定多项目，getManagedProjectApiKey ORDER BY p.id LIMIT 1 恒取最旧项目 → 查询打到空项目，概览恒 0；临时清理残留项目行解锁，修复方向 = 种子幂等覆盖绑定 + 取「当前项目」显式化）；**server dev 脚本 tsx 启动失败**（2026-10-14：tsx 4.23 + esbuild 0.28 报 parameter decorators 未启用，tsconfig 实验装饰器在位；冒烟改走 build+node 生产形态，dev 形态待查 tsx tsconfig 发现逻辑）
 - **看板/示例**：「10s 自动刷新」对 errors tab 不成立；AlertsView 表单弱校验；看板无 ErrorBoundary；看板零测试覆盖
 

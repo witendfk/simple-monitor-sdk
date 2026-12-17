@@ -102,7 +102,7 @@ init({ dsn: 'https://up.example.com/report', apikey: 'your-apikey', release: 'v2
 代码埋点 / 代码测速（转出 core 实现，落在默认 client 上）。`time(name)` 返回 `end` 函数，调用时上报一条带 `props.durationMs` 的 track 事件。
 
 ### `log(data)` / `captureException(err, hint?)` / `captureMessage(message, hint?)`
-手动上报（转出 core 实现）。手动捕获不受 `ignoreErrors` / `allowUrls` / `denyUrls` 过滤。手动上报的错误带 `mechanism: 'manual'`、`handled: true`；接住了但没真正处理时传 `hint.handled: false`。
+手动上报（转出 core 实现）。手动捕获不受 `ignoreErrors` / `allowUrls` / `denyUrls` 过滤，也不受默认噪声忽略表影响。手动上报的错误带 `mechanism: 'manual'`、`handled: true`；接住了但没真正处理时传 `hint.handled: false`。
 
 ### `setUser(user | null)` / `setTag(key, value)` / `setConsent(granted)` / `trackPageView(options?)`
 用户身份、自由标签、consent 授予状态；`trackPageView` 是手动形态的 PV 上报。

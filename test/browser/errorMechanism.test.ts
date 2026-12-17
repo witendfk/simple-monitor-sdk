@@ -108,4 +108,17 @@ describe('全局处理器捕获的 mechanism / handled', () => {
     ok.fire(200)
     expect(recordDrop).toHaveBeenCalledTimes(1)
   })
+
+  it('window error 事件的 cause 链同样带上（D-01）', () => {
+    window.dispatchEvent(
+      new ErrorEvent('error', {
+        error: new Error('outer', { cause: new Error('inner') }),
+        message: 'outer',
+      })
+    )
+
+    const sent = lastSent() as Sent & { causes?: Array<{ message: string }> }
+    expect(sent.message).toBe('outer')
+    expect(sent.causes?.map((c) => c.message)).toEqual(['inner'])
+  })
 })

@@ -4,13 +4,19 @@
  * SDK 内部数据（TransportDataType / PerformanceReportData）→ protocol v1 事件与信封。
  * 职责边界：只做转换与归一化，不做网络——发送/重试/缓存见 batchSender.ts。
  */
-import type { BreadcrumbPushData, DeviceInfo, ReportDataType } from '@simple-monitor/types'
+import type {
+  BreadcrumbPushData,
+  DeviceInfo,
+  ErrorCauseData,
+  ReportDataType,
+} from '@simple-monitor/types'
 import { interceptStr, mask, maskDeep, sanitizePageUrl } from '@simple-monitor/utils'
 import {
   LIMITS,
   PROTOCOL_VERSION,
   type Breadcrumb,
   type DropEntry,
+  type ErrorCause,
   type ErrorEvent,
   type MonitorEvent,
   type PerfEvent,
@@ -55,6 +61,20 @@ function toStackFrames(stack: unknown): StackFrame[] | undefined {
     line: typeof f?.line === 'number' ? f.line : null,
     column: typeof f?.column === 'number' ? f.column : null,
   }))
+}
+
+/**
+ * 错误链（D-01）：每一层的 message / name / 帧走与外层错误相同的出口脱敏与截断。
+ * 层数上限由协议定（LIMITS.maxErrorCauses），采集侧已按同值截过，这里是出口兜底。
+ */
+function toCauses(causes: unknown): ErrorCause[] | undefined {
+  if (!Array.isArray(causes)) return undefined
+  const list = causes.slice(0, LIMITS.maxErrorCauses).map((c: ErrorCauseData) => ({
+    message: interceptStr(mask(String(c?.message ?? '')), LIMITS.message),
+    name: c?.name ? mask(String(c.name)) : undefined,
+    stackFrames: toStackFrames(c?.stack),
+  }))
+  return list.length > 0 ? list : undefined
 }
 
 /**
@@ -141,6 +161,7 @@ export function toErrorEvent(data: ReportDataType, breadcrumbs?: BreadcrumbPushD
       customTag: data.customTag ? String(data.customTag) : undefined,
       mechanism: data.mechanism,
       handled: data.handled,
+      causes: toCauses(data.causes),
       viewId: data.viewId ? String(data.viewId) : undefined,
       http: http
         ? {

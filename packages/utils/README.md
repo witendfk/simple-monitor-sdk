@@ -107,6 +107,6 @@ logger.info('SDK initialized')
 
 ### 解析器（`parser`）
 
-- `extractErrorStack(ex, level)` — 从 Error 提取堆栈并组装为 `ReportDataType`。
+- `extractErrorStack(ex, level)` — 从 Error 提取堆栈并组装为 `ReportDataType`。认 V8（Chrome / Edge / Node）、JSC（Safari）、Gecko（Firefox）三种堆栈形态；V8 对没有函数名的帧不加括号（顶层脚本、匿名回调），同样认。带 `cause` 的错误同时取出 cause 链（`causes`，由外到内，最多 5 层）。
 - `parseUrlToObj(url)` — URL 拆分为 `{ host / path / query / hash }`。
 - `htmlElementAsString(target)` — DOM 元素序列化为可读字符串（用于点击埋点）。

@@ -33,6 +33,7 @@ export type { TransportDeps } from './transportData'
 
 // ---- 纯函数工具 ----
 export { createErrorId, clearDedup, getRealPath, getRealPageOrigin, hashCode } from './errorId'
+export { isDefaultIgnored, DEFAULT_IGNORE_ERRORS, DEFAULT_IGNORE_URLS } from './defaultIgnores'
 
 // ---- M2 可靠性引擎 ----
 export { BatchSender, FLUSH_INTERVAL_MS, MAX_BATCH_EVENTS } from './batchSender'

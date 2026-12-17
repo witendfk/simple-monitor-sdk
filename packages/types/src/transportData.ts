@@ -40,6 +40,16 @@ export type ErrorMechanism =
   | 'vue'
   | 'react'
 
+/**
+ * 错误链的一层（D-01，wire 上是 error.causes）：外层错误的 cause。
+ * cause 是 Error 时带 name 与解析好的堆栈帧；不是 Error 时只有 message（字符串化）。
+ */
+export interface ErrorCauseData {
+  message: string
+  name?: string
+  stack?: any[]
+}
+
 export interface ReportDataType {
   type?: string
   message?: string
@@ -72,6 +82,8 @@ export interface ReportDataType {
   mechanism?: ErrorMechanism
   /** 业务有没有处理它：手动上报缺省 true，全局处理器与框架错误处理器为 false；非异常类错误不带 */
   handled?: boolean
+  /** 错误链（D-01）：由外到内，cause 链上每一层一项；没有 cause 时不带 */
+  causes?: ErrorCauseData[]
 }
 
 export function isReportDataType(data: FinalReportType): data is ReportDataType {

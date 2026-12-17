@@ -95,9 +95,24 @@ getDefaultMonitorClient().breadcrumb.getStack()
 
 事件产生了却没有发出去，SDK 不会让它无声无息地消失：
 
-- **丢弃账本**（`context.dropped`）：按「事件类别 × 丢弃原因」计数，随下一个组装的信封上报（主动期 fetch、离场 beacon 都是；没有丢弃时不带这个字段）。错误/性能通道、行为通道与离线缓存共用一本账，所以一笔丢弃只出现一次。原因：`dedup`（去重超限）、`sample`（采样未命中）、`filter`（`ignoreErrors` / `allowUrls` / `denyUrls`、`filterXhrUrlRegExp`、`beforeDataReport` 钩子否决或抛错、`configReportUrl` 取消发送）、`consent`（未授予期间被拦的行为 / 性能 / 成功请求）、`budget`（行为事件超出单会话预算）、`queue_overflow`（发送缓冲超限丢最旧）、`cache_overflow` / `offline_expired`（离线缓存淘汰 / 过期）、`rejected`（服务端 4xx 拒收整批）、`serialize`（信封组装或序列化失败）。`disabled`、`silentXxx`、`destroy()` 清掉的缓冲不记账——那是「没有产生事件」或配置意图，不是丢数据。
+- **丢弃账本**（`context.dropped`）：按「事件类别 × 丢弃原因」计数，随下一个组装的信封上报（主动期 fetch、离场 beacon 都是；没有丢弃时不带这个字段）。错误/性能通道、行为通道与离线缓存共用一本账，所以一笔丢弃只出现一次。原因：`dedup`（去重超限）、`sample`（采样未命中）、`filter`（默认噪声忽略表、`ignoreErrors` / `allowUrls` / `denyUrls`、`filterXhrUrlRegExp`、`beforeDataReport` 钩子否决或抛错、`configReportUrl` 取消发送）、`consent`（未授予期间被拦的行为 / 性能 / 成功请求）、`budget`（行为事件超出单会话预算）、`queue_overflow`（发送缓冲超限丢最旧）、`cache_overflow` / `offline_expired`（离线缓存淘汰 / 过期）、`rejected`（服务端 4xx 拒收整批）、`serialize`（信封组装或序列化失败）。`disabled`、`silentXxx`、`destroy()` 清掉的缓冲不记账——那是「没有产生事件」或配置意图，不是丢数据。
 - **采样率上报**（`context.sampleRates`）：生效的 `sampleRate` / `apiSampleRate` / `trackSampleRate` 随每个信封上报，键名与 init 选项同名。接收端据此把「收到的量」换算回「发生的量」。
 - 两者都是协议的加性扩展字段，旧服务端不认识会剥掉，信封照收。字段定义与取值表见 [docs/SPEC.md §3.1](../../docs/SPEC.md)。同页多实例共用一份离线缓存时，缓存的丢弃全部记在先建立的那个实例上——总数不错，归属是近似的。
+
+### 默认噪声忽略表
+
+不配置 `ignoreErrors` 也生效，只收两类公认没有诊断价值的噪声：
+
+- `ResizeObserver loop limit exceeded` / `ResizeObserver loop completed with undelivered notifications`——布局抖动的良性告警，浏览器自己会在下一帧重试（兼容 `Uncaught ` 前缀与结尾句号）；
+- 顶层帧来自浏览器扩展的错误（`chrome-extension://`、`moz-extension://`、`safari-web-extension://` 等，以及 WebKit 的 `webkit-masked-url://`）——扩展注入的脚本在页面里抛错，不是页面的代码。只看顶层帧：扩展只出现在更深的帧里，说明是扩展调用了页面代码，照常上报。
+
+`Script error.` 不收：那是真实的跨域脚本错误，只是信息少。
+
+只作用于自动采集——手动上报是业务自己的决定，照旧不受影响。被拦下的计入丢弃账本（`error × filter`）。`disableDefaultIgnores: true` 关闭整张表；用户配置的 `ignoreErrors` 与它合并生效，不是替换。`isDefaultIgnored(message, topFrameUrl)` 是这张表的判定函数，从本包导出。
+
+### 错误链
+
+错误带 `cause` 时（`new Error('b', { cause: inner })`），整条链随同一条错误事件上报：`error.causes`，由外到内，每项 `{ message, name?, stackFrames? }`，最多 5 层（`LIMITS.maxErrorCauses`，到上限保留靠外的层）。`cause` 不是 Error 时同样收一项、只有 message。自动捕获、`captureException`、`log({ ex })` 都一样；去重键只看外层错误，每一层的 message / name / 帧都走与外层相同的出口脱敏与截断。链上有环、或读取 `cause` 时抛错，取到那一层为止。
 
 ### 数据转换（`transformData`）
 
@@ -125,8 +140,8 @@ getDefaultMonitorClient().breadcrumb.getStack()
 
 以下入口都在**调用时**才取默认 client（导入本包不创建实例）：
 
-- `log({ message, tag?, level?, ex?, type? })` — 手动上报日志。Error 对象会自动提取堆栈；同时写入用户行为栈。
-- `captureException(err, hint?)` / `captureMessage(message, hint?)` — 手动捕获异常 / 上报消息；`hint.level` 缺省 `warning`，`hint.tag` 进 `customTag`。手动捕获不受 `ignoreErrors` / `allowUrls` / `denyUrls` 过滤。手动上报的错误带 `mechanism: 'manual'`、`handled: true`——接住了但只是吞掉 / 降级时传 `hint.handled: false`，接收端才分得清「已处理的记录」和「漏出去的异常」。自动捕获的取值：window `error` 是 `onerror`、`unhandledrejection` 是 `onunhandledrejection`（均 `handled: false`）；资源加载失败是 `resource`、请求失败是 `http`（不是异常，不带 `handled`）；框架错误处理器是 `vue` / `react`（`handled: false`）。
+- `log({ message, tag?, level?, ex?, type? })` — 手动上报日志。Error 对象会自动提取堆栈（带 `cause` 的错误连同整条 cause 链，见「错误链」）；同时写入用户行为栈。
+- `captureException(err, hint?)` / `captureMessage(message, hint?)` — 手动捕获异常 / 上报消息；`hint.level` 缺省 `warning`，`hint.tag` 进 `customTag`。手动捕获不受 `ignoreErrors` / `allowUrls` / `denyUrls` 过滤，也不受默认噪声忽略表影响。手动上报的错误带 `mechanism: 'manual'`、`handled: true`——接住了但只是吞掉 / 降级时传 `hint.handled: false`，接收端才分得清「已处理的记录」和「漏出去的异常」。自动捕获的取值：window `error` 是 `onerror`、`unhandledrejection` 是 `onunhandledrejection`（均 `handled: false`）；资源加载失败是 `resource`、请求失败是 `http`（不是异常，不带 `handled`）；框架错误处理器是 `vue` / `react`（`handled: false`）。
 - `track(name, props?)` — 代码埋点（`name` ≤128 字符，`props` 键数 ≤32、序列化 ≤2KB，超限丢弃）。
 - `time(name)` — 代码测速，返回 `end` 函数，调用时上报 `track` 事件（`props.durationMs`）。
 - `flush(timeout?)` — 立即发出缓冲，返回是否都被服务端确认（语义同 `client.flush`）。

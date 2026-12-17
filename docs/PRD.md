@@ -62,23 +62,25 @@
 
 **目标**：自动捕获前端运行时各类错误，提供完整上下文（符号化堆栈 + 行为轨迹），支撑快速定位修复。
 
-| 功能项                 | 说明                                                                                                                        | 状态                          |
-| ---------------------- | --------------------------------------------------------------------------------------------------------------------------- | ----------------------------- |
-| **JS 运行时错误**      | 全局捕获 Error/TypeError/ReferenceError 等                                                                                  | ✅                            |
-| **Promise 未处理拒绝** | unhandledrejection 事件捕获                                                                                                 | ✅                            |
-| **静态资源加载错误**   | script/style/image/media 失败；拆 resource_kind（script/image/css/media/other）                                             | ✅（分类 2026-10-09）         |
-| **HTTP 请求异常**      | 4xx/5xx/网络错误，附 method/url/status/elapsedTime/traceId；响应体安全采样（2048 截断 + 脱敏；克隆体与原响应同寿命）        | ✅                            |
-| **框架错误**           | Vue errorHandler / React ErrorBoundary，组件名解析（React 18 兼容）                                                         | ✅                            |
-| **白屏检测**           | load 后 2 秒 16 点视口采样（elementsFromPoint），命中全空判定白屏 → 独立错误事件；init 晚于 load 时从 init 起算                                  | ✅                            |
-| **指纹与去重**         | SDK errorId 去重（JS 类 = message + 出错位置）；服务端 fingerprint（type+message+堆栈首帧 url:line:col）分组，流量粗/分析细；去重超限计入丢弃账本 | ✅                            |
-| **错误来源**             | 每条错误带 mechanism（manual / onerror / onunhandledrejection / resource / http / vue / react）与 handled（手动上报 true，全局处理器与框架处理器 false） | ✅（2026-12-17）                 |
-| **错误分组与发版回归** | 服务端按 fingerprint 聚合 count/firstSeen/lastSeen、记录 releases；按 release 过滤与 isNewInRelease 徽标尚未在查询 API 生效 | ✅ 分组；🚧 M8 发版过滤与徽标 |
-| **SourceMap 符号化**   | 构建后 CLI 上传（release+URL 精确/后缀匹配），错误堆栈还原为源码位置                                                        | ✅ ⚠️ 工件内存态、重启丢失（M7.5 P1 收口） |
-| **帧的业务代码标记与改写** | 堆栈帧带 inApp 标记（缺省排除 node_modules / 浏览器扩展 / SDK 自身），rewriteFrames 改写帧 URL 配合 SourceMap               | 🚧 清单 E-04                   |
-| **console.error 转事件** | captureConsoleErrors 开关，缺省关                                                                                           | 🚧 清单 E-07                   |
-| **崩溃检测 / Web Worker / 微前端** | 先做可行性探针再定                                                                                                          | 🚧 清单 E-09 至 E-11           |
-| **手动上报 API**       | captureException / captureMessage                                                                                           | 🚧（M8 前小切片）             |
-| **错误过滤标准项**     | ignoreErrors / allowUrls / denyUrls                                                                                         | 🚧（M8 前小切片）             |
+| 功能项                             | 说明                                                                                                                                                                              | 状态                                      |
+| ---------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------- |
+| **JS 运行时错误**                  | 全局捕获 Error/TypeError/ReferenceError 等                                                                                                                                        | ✅                                         |
+| **Promise 未处理拒绝**             | unhandledrejection 事件捕获                                                                                                                                                       | ✅                                         |
+| **静态资源加载错误**               | script/style/image/media 失败；拆 resource_kind（script/image/css/media/other）                                                                                                   | ✅（分类 2026-10-09）                      |
+| **HTTP 请求异常**                  | 4xx/5xx/网络错误，附 method/url/status/elapsedTime/traceId；响应体安全采样（2048 截断 + 脱敏；克隆体与原响应同寿命）                                                              | ✅                                         |
+| **框架错误**                       | Vue errorHandler / React ErrorBoundary，组件名解析（React 18 兼容）                                                                                                               | ✅                                         |
+| **白屏检测**                       | load 后 2 秒 16 点视口采样（elementsFromPoint），命中全空判定白屏 → 独立错误事件；init 晚于 load 时从 init 起算                                                                   | ✅                                         |
+| **指纹与去重**                     | SDK errorId 去重（JS 类 = message + 出错位置）；服务端 fingerprint（type+message+堆栈首帧 url:line:col）分组，流量粗/分析细；去重超限计入丢弃账本                                 | ✅                                         |
+| **错误来源**                       | 每条错误带 mechanism（manual / onerror / onunhandledrejection / resource / http / vue / react）与 handled（手动上报 true，全局处理器与框架处理器 false）                          | ✅（2026-12-17）                           |
+| **错误链**                         | 错误带 cause 时整条链随同一条错误事件上报（error.causes，由外到内，每层 message / name / 堆栈帧，最多 5 层）；cause 不是 Error 时只有 message；每层出口脱敏与截断，服务端二次脱敏 | ✅（2026-12-17）                           |
+| **默认噪声忽略**                   | 不配置也生效：ResizeObserver loop 两类消息、顶层帧来自浏览器扩展的错误不上报；只作用于自动采集，被拦下的计入丢弃账本；disableDefaultIgnores 关闭，与 ignoreErrors 合并生效        | ✅（2026-12-17）                           |
+| **错误分组与发版回归**             | 服务端按 fingerprint 聚合 count/firstSeen/lastSeen、记录 releases；按 release 过滤与 isNewInRelease 徽标尚未在查询 API 生效                                                       | ✅ 分组；🚧 M8 发版过滤与徽标               |
+| **SourceMap 符号化**               | 构建后 CLI 上传（release+URL 精确/后缀匹配），错误堆栈还原为源码位置                                                                                                              | ✅ ⚠️ 工件内存态、重启丢失（M7.5 P1 收口） |
+| **帧的业务代码标记与改写**         | 堆栈帧带 inApp 标记（缺省排除 node_modules / 浏览器扩展 / SDK 自身），rewriteFrames 改写帧 URL 配合 SourceMap                                                                     | 🚧 清单 E-04                               |
+| **console.error 转事件**           | captureConsoleErrors 开关，缺省关                                                                                                                                                 | 🚧 清单 E-07                               |
+| **崩溃检测 / Web Worker / 微前端** | 先做可行性探针再定                                                                                                                                                                | 🚧 清单 E-09 至 E-11                       |
+| **手动上报 API**                   | captureException / captureMessage                                                                                                                                                 | 🚧（M8 前小切片）                          |
+| **错误过滤标准项**                 | ignoreErrors / allowUrls / denyUrls                                                                                                                                               | 🚧（M8 前小切片）                          |
 
 ### 3.3 API 监控
 

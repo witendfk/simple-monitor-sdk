@@ -18,19 +18,26 @@ export function splitObjToQuery(obj: Record<string, unknown>): string {
   }, '')
 }
 
+/** 截断标记：告诉读的人这段文本被截过 */
+const TRUNCATED_MARK = ':已截断'
+
 /**
  * 截取字符串，超出长度时添加提示
  * @param str 原字符串
- * @param interceptLength 截取长度
+ * @param interceptLength 截取长度——截断之后的总长上限，标记本身占的长度算在里面
  */
 export function interceptStr(str: string, interceptLength: number): string {
   if (!variableTypeDetection.isString(str)) {
     return ''
   }
-  return (
-    str.slice(0, interceptLength) +
-    (str.length > interceptLength ? `:截取前${interceptLength}个字符` : '')
-  )
+  if (str.length <= interceptLength) {
+    return str
+  }
+  // 上限连「一个字符 + 标记」都放不下时只截不加标记
+  if (interceptLength <= TRUNCATED_MARK.length) {
+    return str.slice(0, interceptLength)
+  }
+  return str.slice(0, interceptLength - TRUNCATED_MARK.length) + TRUNCATED_MARK
 }
 
 /**

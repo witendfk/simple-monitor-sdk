@@ -341,4 +341,27 @@ describe('protocol v1 加性扩展：丢弃账本 / 采样率 / 捕获机制（H
     errorOf(envelope).handled = 'true' as unknown as boolean
     expect(TransportEnvelopeSchema.safeParse(envelope).success).toBe(false)
   })
+
+  it('error.causes 解析后保留；超过 LIMITS.maxErrorCauses 层 / 缺 message 拒收（D-01）', () => {
+    expect(LIMITS.maxErrorCauses).toBe(5)
+    const envelope = validEnvelope()
+    const causes = [
+      {
+        message: 'a',
+        name: 'Error',
+        stackFrames: [{ url: 'http://x.com/a.js', func: 'f', line: 1, column: 2 }],
+      },
+    ]
+    errorOf(envelope).causes = causes
+    expect(errorOf(TransportEnvelopeSchema.parse(envelope)).causes).toEqual(causes)
+
+    const withCauses = (c: unknown): boolean =>
+      TransportEnvelopeSchema.safeParse({
+        ...validEnvelope(),
+        events: [{ kind: 'error', error: { type: 'JAVASCRIPT_ERROR', message: 'b', causes: c } }],
+      }).success
+    expect(withCauses(Array.from({ length: 5 }, (_, i) => ({ message: `m${i}` })))).toBe(true)
+    expect(withCauses(Array.from({ length: 6 }, (_, i) => ({ message: `m${i}` })))).toBe(false)
+    expect(withCauses([{ name: 'Error' }])).toBe(false)
+  })
 })

@@ -5,7 +5,7 @@
 import { describe, it, expect } from 'vitest'
 import { ErrorTypes } from '@simple-monitor/types'
 import { toErrorEvent, toPerfEvent, toPerfMetric, buildEnvelope } from '@simple-monitor/core'
-import { validateEnvelope } from '@simple-monitor/protocol'
+import { LIMITS, validateEnvelope } from '@simple-monitor/protocol'
 
 describe('toPerfMetric（§3.1 红线：value 一律 number）', () => {
   it('数值直接通过', () => {
@@ -119,11 +119,13 @@ describe('toPerfEvent / toErrorEvent', () => {
     expect(routeData.ts).toBe(1791513904820) // 数值时间戳不再被 mask 误伤（真实数据实证修复）
     expect(routeData.elapsed).toBe(36)
     expect(event.breadcrumbs?.[1].data).toContain('[credential]')
-    // 超长 data 截断到 LIMITS.breadcrumbData（512 + 截断提示后缀）
+    // 超长 data 截断到 LIMITS.breadcrumbData（截断标记计入上限，C-28）
     const longEvent = toErrorEvent({ type: ErrorTypes.JAVASCRIPT_ERROR, message: 'x' } as any, [
       { type: 'Click', data: 'y'.repeat(2000), time: 1 },
     ])
-    expect((longEvent.breadcrumbs?.[0].data as string).length).toBeLessThan(560)
+    expect((longEvent.breadcrumbs?.[0].data as string).length).toBeLessThanOrEqual(
+      LIMITS.breadcrumbData
+    )
     // 循环引用安全降级
     const circular: any = { self: null }
     circular.self = circular
@@ -132,13 +134,37 @@ describe('toPerfEvent / toErrorEvent', () => {
     ])
     expect(circEvent.breadcrumbs?.[0].data).toBeDefined()
   })
-  it('message 截断到 LIMITS.message（声明「SDK 发送端截断」落地）', () => {
+  it('message 截断到 LIMITS.message（声明「SDK 发送端截断」落地；截断标记计入上限，C-28）', () => {
     const event = toErrorEvent({
       type: ErrorTypes.JAVASCRIPT_ERROR,
       message: 'm'.repeat(5000),
     } as any)
-    expect(event.error.message.length).toBeLessThan(1100)
-    expect(event.error.message).toContain(`截取前${1024}个字符`)
+    expect(event.error.message.length).toBe(LIMITS.message)
+    expect(event.error.message).toContain(':已截断')
+  })
+  it('错误链（D-01）：出口按 LIMITS.maxErrorCauses 截层、保留靠外的层，每层的 message / name / 帧同样脱敏', () => {
+    const causes = Array.from({ length: 7 }, (_, i) => ({
+      message: `level ${i} token=secret${i}`,
+      name: `Bearer secret${i}`,
+      stack: [{ url: `http://x.com/a.js?token=secret${i}`, func: 'f', line: 1, column: 2 }],
+    }))
+    const event = toErrorEvent({
+      type: ErrorTypes.JAVASCRIPT_ERROR,
+      message: 'outer',
+      causes,
+    } as any)
+
+    expect(event.error.causes).toHaveLength(LIMITS.maxErrorCauses)
+    expect(event.error.causes!.map((c) => c.message.slice(0, 7))).toEqual([
+      'level 0',
+      'level 1',
+      'level 2',
+      'level 3',
+      'level 4',
+    ])
+    const wire = JSON.stringify(event.error.causes)
+    expect(wire).not.toContain('secret')
+    expect(wire).toContain('[credential]')
   })
   it('信封出口脱敏（§3.8 P1）：message/帧 URL/http 文本中的凭证不外泄', () => {
     const event = toErrorEvent({
