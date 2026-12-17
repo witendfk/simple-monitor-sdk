@@ -20,12 +20,16 @@ import { TransportData } from './transportData'
 import { BehaviorTracker, sanitizeTrackPayload } from './behavior'
 import { SessionManager } from './session'
 import {
+  addBreadcrumbToClient,
   captureExceptionToClient,
   captureMessageToClient,
   logToClient,
   type CaptureHint,
+  type ManualBreadcrumb,
 } from './external'
 import { logger, setPrivacyMaskEnabled } from '@simple-monitor/utils'
+import { LIMITS } from '@simple-monitor/protocol'
+import { EXTRA_LIMITS, snapshotRecord } from './structuredData'
 
 /** flush() 的默认等待上限：盖住完整退避阶梯（0.5s + 1s + 2s），请求快速失败时约 4 秒内出结果 */
 const FLUSH_TIMEOUT_MS = 5000
@@ -58,6 +62,8 @@ export class MonitorClient {
   private user?: MonitorUser
   /** 自由标签（setTag，S1）：随信封 context.tags 上报 */
   private tags: Record<string, string> = {}
+  /** 命名的附加上下文（setContext，E-03）：随信封 context.extra 上报；值是调用时刻的 JSON 快照 */
+  private extra: Record<string, Record<string, unknown>> = {}
   /** consent 授予状态（S1）：requireConsent=true 时未授予前行为/性能/API 域静默 */
   private consentGranted = false
 
@@ -69,6 +75,7 @@ export class MonitorClient {
       getViewId: () => this.viewId,
       getUser: () => this.user,
       getTags: () => this.tags,
+      getExtra: () => this.extra,
       isConsentGranted: () => !this.options.requireConsent || this.consentGranted,
     })
     this.behavior = new BehaviorTracker({
@@ -233,6 +240,44 @@ export class MonitorClient {
     this.tags[key.slice(0, 64)] = String(value).slice(0, 128)
   }
 
+  /**
+   * 设置命名的附加上下文（E-03）：随后续全部信封的 context.extra[name] 上报。值是调用时刻的 JSON 快照，
+   * 不合规的不收并告警（上限见 LIMITS）；命名上下文满员后拒绝新项，替换已有的名字不受限。传 null 删掉这个名字。
+   */
+  setContext(name: string, value: Record<string, unknown> | null): void {
+    if (typeof name !== 'string' || name.trim() === '') {
+      logger.warn('setContext 的 name 必须是非空字符串，已忽略')
+      return
+    }
+    const key = name.slice(0, 64)
+    if (value === null) {
+      delete this.extra[key]
+      return
+    }
+    const snapshot = snapshotRecord(value, EXTRA_LIMITS, 'setContext 的值 ')
+    if (!snapshot) return
+    if (!(key in this.extra) && Object.keys(this.extra).length >= LIMITS.maxContextEntries) {
+      logger.warn(`setContext 的命名上下文最多 ${LIMITS.maxContextEntries} 个，已忽略新项`)
+      return
+    }
+    this.extra[key] = snapshot
+  }
+
+  /**
+   * 清空全部附加上下文（E-03）。不动 user 与 tags——它们各有自己的生命周期，登出时配合 setUser(null)。
+   */
+  clearContext(): void {
+    this.extra = {}
+  }
+
+  /**
+   * 手动面包屑（D-09）：进用户行为栈，随下一个错误事件的 breadcrumbs 上报。
+   * 入参与限值见 ManualBreadcrumb；beforePushBreadcrumb 钩子与环形上限同样生效。
+   */
+  addBreadcrumb(crumb: ManualBreadcrumb): void {
+    addBreadcrumbToClient(crumb, this)
+  }
+
   /** 设置 consent 授予状态（S1）：授予后行为/性能/API 域恢复采集 */
   setConsent(granted: boolean): void {
     this.consentGranted = !!granted
@@ -249,6 +294,7 @@ export class MonitorClient {
     this.registry.clear()
     this.breadcrumb.clear()
     this.flags.clear()
+    this.extra = {}
     // 停掉两个发送器：缓冲、在途重试、离线重放、online 监听一并了结——销毁后不再有任何发送行为
     this.transport.destroy()
     this.behavior.destroy()

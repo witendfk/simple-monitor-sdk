@@ -102,10 +102,24 @@ init({ dsn: 'https://up.example.com/report', apikey: 'your-apikey', release: 'v2
 代码埋点 / 代码测速（转出 core 实现，落在默认 client 上）。`time(name)` 返回 `end` 函数，调用时上报一条带 `props.durationMs` 的 track 事件。
 
 ### `log(data)` / `captureException(err, hint?)` / `captureMessage(message, hint?)`
-手动上报（转出 core 实现）。手动捕获不受 `ignoreErrors` / `allowUrls` / `denyUrls` 过滤，也不受默认噪声忽略表影响。手动上报的错误带 `mechanism: 'manual'`、`handled: true`；接住了但没真正处理时传 `hint.handled: false`。
+手动上报（转出 core 实现）。手动捕获不受 `ignoreErrors` / `allowUrls` / `denyUrls` 过滤，也不受默认噪声忽略表影响。手动上报的错误带 `mechanism: 'manual'`、`handled: true`；接住了但没真正处理时传 `hint.handled: false`。三个入口都可以带事件级上下文——`extra`（结构化数据）、`tags`（这条事件自己的标签）、`fingerprint`（自定义分组键），落在 `error.extra` / `error.tags` / `error.fingerprint`；入参是调用时刻的 JSON 快照，上限与规则见 [core README「事件级上下文」](../core/README.md)。
+
+```ts
+captureException(err, {
+  extra: { orderId: order.id, step: 'confirm' },
+  tags: { plan: 'pro', channel: 'app' },
+  fingerprint: 'checkout-confirm-failed',
+})
+```
+
+### `addBreadcrumb({ message, category?, level?, data? })`
+手动面包屑（转出 core 实现）：进用户行为栈，随下一个错误事件的 `breadcrumbs` 上报。`category` 缺省 `manual`，`level` 缺省 `info`；`data` 是调用时刻的快照并过出口脱敏。
+
+### `setContext(name, obj)` / `clearContext()`
+命名的附加上下文（转出 core 实现）：随之后两类信封的 `context.extra[name]` 上报。`obj` 是调用时刻的 JSON 快照（键数 ≤32、序列化 ≤2048 字符），值经出口脱敏；最多 8 个命名上下文；`setContext(name, null)` 删掉一个，`clearContext()` 清空全部（不动 `user` 与 `tags`）。
 
 ### `setUser(user | null)` / `setTag(key, value)` / `setConsent(granted)` / `trackPageView(options?)`
-用户身份、自由标签、consent 授予状态；`trackPageView` 是手动形态的 PV 上报。
+用户身份、自由标签、consent 授予状态；`trackPageView` 是手动形态的 PV 上报。标签值经出口脱敏（长数字串会被遮蔽，长数字标识请带上字母前缀）；用户身份是业务主动声明的，不脱敏。
 
 ### `getDefaultMonitorClient()`
 取默认 client（手动 API 都落在它上面），可进一步拿到 `client.transport` / `client.breadcrumb` 等成员。

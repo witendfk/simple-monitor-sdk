@@ -11,8 +11,9 @@
  *  5. 服务端 fingerprint：type + message + 堆栈首帧位置——分析精度高于
  *     SDK 的 message 级 errorId（流量侧粗、分析侧细，两层分工）。
  *     注意脱敏先于指纹：分组基于脱敏后文本，同一错误跨 SDK 版本分组稳定。
- *  6. 协议加性字段原样保留（H-02 / H-03 / H-06）：error 的 mechanism / handled 落到事件上；
- *     信封级的 sampleRates / dropped 保留在归一化结果里。只到这一层——落库列未扩展。
+ *  6. 协议加性字段原样保留（H-02 / H-03 / H-06 / D-09 / E-03）：error 的 mechanism / handled /
+ *     extra / tags 落到事件上，自定义分组键改写 fingerprint 并留下原值；信封级的 sampleRates /
+ *     dropped / extra 保留在归一化结果里。只到这一层——落库列未扩展。
  */
 import type {
   TransportEnvelope,
@@ -48,8 +49,10 @@ export interface NormalizedEvent {
     name?: string
     level?: string
     errorId?: number
-    /** 服务端指纹（首帧位置），错误分组主键 */
+    /** 服务端指纹（首帧位置），错误分组主键；带自定义分组键时是它的 hash */
     fingerprint: string
+    /** 自定义分组键的原值（D-09）：业务带 fingerprint 时才有 */
+    customFingerprint?: string
     componentName?: string
     /** 资源错误细分（M7.5 P2 error_events 独立列） */
     resourceKind?: string
@@ -59,6 +62,10 @@ export interface NormalizedEvent {
     handled?: boolean
     /** 错误链（D-01）：由外到内；分组指纹只用外层错误 */
     causes?: Array<{ message: string; name?: string; stackFrames: StackFrame[] }>
+    /** 事件级结构化数据（D-09）：二次脱敏，键数与体积兜底 */
+    extra?: Record<string, unknown>
+    /** 事件级标签（D-09）：二次脱敏，个数与长度兜底 */
+    tags?: Record<string, string>
     stackFrames: StackFrame[]
     http?: {
       method?: string
@@ -91,6 +98,8 @@ export interface NormalizeResult {
   sampleRates?: SampleRates
   /** SDK 丢弃账本（H-02，信封 context.dropped 原样保留） */
   dropped?: DropEntry[]
+  /** 命名的附加上下文（E-03，信封 context.extra）：二次脱敏、键数与体积兜底后保留 */
+  extra?: Record<string, Record<string, unknown>>
 }
 
 const MESSAGE_MAX = LIMITS.message
@@ -134,11 +143,64 @@ export function fingerprintHash(input: string): string {
 /**
  * 服务端错误指纹：type + message + 堆栈首帧位置。
  * 无堆栈时退化为 type + message（与 SDK 粒度对齐）。
+ * 带自定义分组键（D-09）时分组由业务定义：hash('custom|' + fingerprint)，不再看 type / message / 首帧。
  */
 export function computeFingerprint(error: ErrorEvent['error']): string {
+  if (error.fingerprint) return fingerprintHash(`custom|${error.fingerprint}`)
   const first = error.stackFrames?.[0]
   const location = first?.url ? `${first.url}:${first.line ?? '?'}:${first.column ?? '?'}` : ''
   return fingerprintHash(`${error.type}|${error.message}|${location}`)
+}
+
+/**
+ * 手动上下文的兜底（D-09 / E-03；不信任 SDK 出口）：键数截断、体积超限整个丢弃、值二次脱敏。
+ * 与 SDK 侧的快照规则同一套口径，服务端这一份独立实现——接收端不能依赖发送端守规矩。
+ */
+function boundExtra(extra: unknown): Record<string, unknown> | undefined {
+  if (!extra || typeof extra !== 'object' || Array.isArray(extra)) return undefined
+  const picked: Record<string, unknown> = {}
+  try {
+    for (const key of Object.keys(extra).slice(0, LIMITS.extraKeys)) {
+      picked[key] = (extra as Record<string, unknown>)[key]
+    }
+    const json = JSON.stringify(picked)
+    if (json === undefined || json.length > LIMITS.extraBytes) return undefined
+  } catch {
+    return undefined
+  }
+  return maskDeep(picked) as Record<string, unknown>
+}
+
+/** 事件级标签的兜底：个数截断，键 ≤64、值 ≤128 字符（与 setTag 同口径），值二次脱敏 */
+function boundTags(tags: unknown): Record<string, string> | undefined {
+  if (!tags || typeof tags !== 'object' || Array.isArray(tags)) return undefined
+  const out: Record<string, string> = {}
+  try {
+    for (const key of Object.keys(tags).slice(0, LIMITS.maxEventTags)) {
+      out[truncate(key, 64)] = truncate(mask(String((tags as Record<string, unknown>)[key])), 128)
+    }
+  } catch {
+    return undefined
+  }
+  return Object.keys(out).length > 0 ? out : undefined
+}
+
+/**
+ * 命名上下文的兜底（E-03）：`{ [name]: {…} }` 两层——每个名字各自过 boundExtra（键数 / 体积 / 脱敏），
+ * 不合规的名字整个不带；名字个数截断到 LIMITS.maxContextEntries。
+ */
+function boundContextExtra(extra: unknown): Record<string, Record<string, unknown>> | undefined {
+  if (!extra || typeof extra !== 'object' || Array.isArray(extra)) return undefined
+  const out: Record<string, Record<string, unknown>> = {}
+  try {
+    for (const name of Object.keys(extra).slice(0, LIMITS.maxContextEntries)) {
+      const value = boundExtra((extra as Record<string, unknown>)[name])
+      if (value) out[name] = value
+    }
+  } catch {
+    return undefined
+  }
+  return Object.keys(out).length > 0 ? out : undefined
 }
 
 export function normalizeEnvelope(envelope: TransportEnvelope): NormalizeResult {
@@ -175,6 +237,12 @@ export function normalizeEnvelope(envelope: TransportEnvelope): NormalizeResult 
             stackFrames: sanitizeFrames(c.stackFrames),
           }))
         : undefined
+      // 自定义分组键（D-09）：先脱敏截断再参与指纹——分组基于脱敏后的值
+      const customFingerprint = event.error.fingerprint
+        ? truncate(mask(event.error.fingerprint), LIMITS.fingerprint)
+        : undefined
+      const extra = boundExtra(event.error.extra)
+      const tags = boundTags(event.error.tags)
       events.push({
         ...base,
         viewId: event.error.viewId ?? base.viewId,
@@ -187,12 +255,15 @@ export function normalizeEnvelope(envelope: TransportEnvelope): NormalizeResult 
           name: event.error.name ? mask(event.error.name) : undefined,
           level: event.error.level,
           errorId: event.error.errorId,
-          fingerprint: computeFingerprint(fingerprintSource),
+          fingerprint: computeFingerprint({ ...fingerprintSource, fingerprint: customFingerprint }),
+          ...(customFingerprint ? { customFingerprint } : {}),
           componentName: event.error.componentName ? mask(event.error.componentName) : undefined,
           resourceKind: event.error.resourceKind,
           mechanism: event.error.mechanism,
           handled: event.error.handled,
           ...(causes ? { causes } : {}),
+          ...(extra ? { extra } : {}),
+          ...(tags ? { tags } : {}),
           stackFrames,
           http,
         },
@@ -256,10 +327,12 @@ export function normalizeEnvelope(envelope: TransportEnvelope): NormalizeResult 
   }
 
   const { sampleRates, dropped } = envelope.context
+  const extra = boundContextExtra(envelope.context.extra)
   return {
     events,
     rejected,
     ...(sampleRates ? { sampleRates } : {}),
     ...(dropped ? { dropped } : {}),
+    ...(extra ? { extra } : {}),
   }
 }

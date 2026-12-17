@@ -89,6 +89,8 @@ export function buildBehaviorEnvelope(
       // 生效的采样率与丢弃账本同样走共用基座（H-03 / H-02）
       sampleRates: ctx.sampleRates,
       dropped: ctx.dropped,
+      // 命名的附加上下文（E-03）：与全局标签一样对行为信封生效；脱敏在共用基座里做过
+      extra: ctx.extra,
     },
     events,
   }

@@ -140,13 +140,29 @@ getDefaultMonitorClient().breadcrumb.getStack()
 
 以下入口都在**调用时**才取默认 client（导入本包不创建实例）：
 
-- `log({ message, tag?, level?, ex?, type? })` — 手动上报日志。Error 对象会自动提取堆栈（带 `cause` 的错误连同整条 cause 链，见「错误链」）；同时写入用户行为栈。
-- `captureException(err, hint?)` / `captureMessage(message, hint?)` — 手动捕获异常 / 上报消息；`hint.level` 缺省 `warning`，`hint.tag` 进 `customTag`。手动捕获不受 `ignoreErrors` / `allowUrls` / `denyUrls` 过滤，也不受默认噪声忽略表影响。手动上报的错误带 `mechanism: 'manual'`、`handled: true`——接住了但只是吞掉 / 降级时传 `hint.handled: false`，接收端才分得清「已处理的记录」和「漏出去的异常」。自动捕获的取值：window `error` 是 `onerror`、`unhandledrejection` 是 `onunhandledrejection`（均 `handled: false`）；资源加载失败是 `resource`、请求失败是 `http`（不是异常，不带 `handled`）；框架错误处理器是 `vue` / `react`（`handled: false`）。
+- `log({ message, tag?, level?, ex?, type?, extra?, tags?, fingerprint? })` — 手动上报日志。Error 对象会自动提取堆栈（带 `cause` 的错误连同整条 cause 链，见「错误链」）；同时写入用户行为栈。
+- `captureException(err, hint?)` / `captureMessage(message, hint?)` — 手动捕获异常 / 上报消息；`hint.level` 缺省 `warning`，`hint.tag` 进 `customTag`。手动捕获不受 `ignoreErrors` / `allowUrls` / `denyUrls` 过滤，也不受默认噪声忽略表影响。手动上报的错误带 `mechanism: 'manual'`、`handled: true`——接住了但只是吞掉 / 降级时传 `hint.handled: false`，接收端才分得清「已处理的记录」和「漏出去的异常」。自动捕获的取值：window `error` 是 `onerror`、`unhandledrejection` 是 `onunhandledrejection`（均 `handled: false`）；资源加载失败是 `resource`、请求失败是 `http`（不是异常，不带 `handled`）；框架错误处理器是 `vue` / `react`（`handled: false`）。`hint` 还可以带事件级上下文（`log` 的入参同样接受）：`extra`（结构化数据）、`tags`（这条事件自己的标签）、`fingerprint`（自定义分组键），规则见「事件级上下文」。
+- `addBreadcrumb({ message, category?, level?, data? })` — 手动面包屑（也可以用 `client.addBreadcrumb`）：进用户行为栈，随下一个错误事件的 `breadcrumbs` 上报。`type` 固定为 `Customer`，`category` 缺省 `manual`，`level` 缺省 `info`；`data` 是调用时刻的 JSON 快照（上限与 `extra` 相同，序列化不了就不带）。`beforePushBreadcrumb` 钩子与环形上限同样生效。
+- `setContext(name, obj)` / `clearContext()` — 命名的附加上下文（也可以用 `client.setContext` / `client.clearContext`），见「事件级上下文」。
 - `track(name, props?)` — 代码埋点（`name` ≤128 字符，`props` 键数 ≤32、序列化 ≤2KB，超限丢弃）。
 - `time(name)` — 代码测速，返回 `end` 函数，调用时上报 `track` 事件（`props.durationMs`）。
 - `flush(timeout?)` — 立即发出缓冲，返回是否都被服务端确认（语义同 `client.flush`）。
-- `setUser(user | null)` / `setTag(key, value)` / `setConsent(granted)` — 用户身份 / 自由标签 / consent 授予状态。
-- 带 `ToClient` 后缀的同名函数（`logToClient` / `captureExceptionToClient` / `captureMessageToClient`）接收显式的 `client` 参数，多实例场景用。
+- `setUser(user | null)` / `setTag(key, value)` / `setConsent(granted)` — 用户身份 / 自由标签 / consent 授予状态。标签值经出口脱敏（手机号、长数字串、凭证键下的值会被遮蔽——`setTag('contact', '138…')` 上线是 `[phone]`；长数字标识请带上字母前缀）；用户身份是业务主动声明的，不脱敏。
+- 带 `ToClient` 后缀的同名函数（`logToClient` / `captureExceptionToClient` / `captureMessageToClient` / `addBreadcrumbToClient`）接收显式的 `client` 参数，多实例场景用。
+
+### 事件级上下文
+
+手动上报可以给**这一条事件**带上下文，三类入口（`captureException` / `captureMessage` / `log`）的入参一致：
+
+| 字段          | 落在哪                     | 规则                                                                                                                                                                                      |                                                                 |
+| ------------- | -------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------- |
+| `extra`       | `error.extra`              | 结构化数据。调用时刻的 JSON 快照：键数 ≤32、序列化 ≤2048 字符（`LIMITS.extraKeys` / `extraBytes`），超键数截断，超体积或序列化不了就整个不带（事件照发）并告警；带抛错 getter 的属性跳过  |                                                                 |
+| `tags`        | `error.tags`               | 这条事件自己的标签：键 ≤64、值 ≤128 字符，单条事件最多 20 个。与信封级 `context.tags` 分开放——一个信封最多装 10 条事件，并进去会串到别的事件上                                            |                                                                 |
+| `fingerprint` | `error.fingerprint`        | 自定义分组键（≤128 字符，空白视为没传）。带上它时服务端指纹取 `hash('custom                                                                                                               | ' + fingerprint)`；SDK 的流量去重键不变——去重管流量，指纹管分组 |
+
+三个字段的值都走出口脱敏（`fingerprint` 除外，它按标识键处理；服务端会对它二次脱敏）。自动采集的事件不带它们。
+
+`setContext(name, obj)` 是另一层：它给**随后的全部信封**附加命名的上下文（`context.extra[name]`，错误 / 性能信封与行为 / api 信封都带），适合「当前处于结算流程」这类跨事件的状态。规则与 `extra` 相同，另有：命名上下文最多 8 个（`LIMITS.maxContextEntries`，超出拒绝新项并告警，替换已有的名字不受限）；`setContext(name, null)` 删掉一个；`clearContext()` 清空全部，不动 `user` 与 `tags`（登出时配合 `setUser(null)`）。上下文属于 client 实例。
 
 ### 日志（`logger`）
 

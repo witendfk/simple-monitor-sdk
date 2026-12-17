@@ -29,12 +29,16 @@ export {
   setUser,
   setTag,
   setConsent,
+  setContext,
+  clearContext,
+  addBreadcrumb,
   trackPageView,
   track,
   time,
   flush,
 } from '@simple-monitor/browser'
 export type { MonitorUser, SeverityLevel } from '@simple-monitor/types'
+export type { CaptureHint, ManualBreadcrumb } from '@simple-monitor/core'
 // 高级接入面（门面聚合原则：常用能力一个包可达，避免用户摸到内部包）
 export { setDebugSink } from '@simple-monitor/utils'
 export { getDefaultMonitorClient, buildEnvelope } from '@simple-monitor/core'

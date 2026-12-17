@@ -4,11 +4,12 @@
 
 import type { SeverityLevel } from './Severity'
 import { TNumStrObj } from './common'
+import type { EventContext } from './transportData'
 
 /**
  * 日志上报参数
  */
-export interface LogTypes {
+export interface LogTypes extends EventContext {
   /** 日志内容 */
   message: TNumStrObj
   /** 自定义标签，用于分类筛选 */

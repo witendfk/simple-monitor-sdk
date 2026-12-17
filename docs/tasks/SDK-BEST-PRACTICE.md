@@ -88,6 +88,10 @@
 - **用真实错误做端到端用例时，栈帧位置要和原始文本对照，不要预设地址的形态**：vitest 下帧地址是不带协议的绝对路径（`at /Users/…/x.test.ts:12:9`），和浏览器里的 `https://` 不同。对照的办法是从 `err.stack` 文本里取出那一帧的 `url:line:column`（正则写在用例里，不依赖被测的解析器）。批 4 第 1 组就是这样抓到 C-29 的。
 - **断言「没带这个字段」用 `'key' in obj`**（比 `toBeUndefined()` 严）：值为 `undefined` 的键 `in` 也是 `true`。于是实现侧要真的不留键——对象字面量里写 `...(x ? { x } : {})`，不要写 `x: maybeUndefined`。
 - **`lint:ci` 的警告预算是 146 条，现值刚好用满**：新代码和用例里每个 `any` 都会让门禁红。用例里喂脏数据用 `as never` 或 `as unknown as T`；回调参数写显式类型（测试文件不过类型检查，隐式 `any` 不会被 typecheck 拦，但会被 lint 计数）。
+- **按 `LIMITS.xxx` 写期望值钉不住限值本身**：常量从 8 改成 9，用例跟着变绿（批 4 第 2 组变异核对里两条就是这样存活的）。限值是 SPEC §3.3 的落地数字——每加一个限值，另写一条把它钉到具体数字上（`expect(LIMITS.maxContextEntries).toBe(8)`，放在 `test/protocol/schema.test.ts`）。
+- **落库的哈希 / 指纹算法要配已知答案用例**：`fingerprintHash` 原有的用例只比较「同输入同输出」。批 4 第 2 组改它旁边的代码时把 FNV 质数敲错了一位，全量 604 条全绿——指纹是错误分组的主键，参数漂了会悄悄重排全部历史分组。已知答案用独立的实现算（FNV-1a 32 的标准常量），不引用被测函数；现在钉在 `apps/server/test/normalize.test.ts`。
+- **两层结构的兜底要逐层造数据**：`context.extra` 是 `{ 名字: {…} }`。服务端第一版只对整个对象做了限值，里面每个命名上下文原样通过——用例的超限数据要造在里层。
+- **键数、体积这类上限放语义约束，不放 schema**：schema 里加了 `.max()` / `.refine()`，超限的信封就是整包拒收，连坐同批事件；放 LIMITS 由 SDK 截断、服务端兜底，旧版本 SDK 的超限数据照样收。
 
 ### 4.1 P1 纯函数（表驱动）
 
@@ -611,6 +615,14 @@ describe('P7 协议契约', () => {
   - 验收（P1 表驱动 + 真实样本）：https / 绝对路径 / Windows / 相对路径 / webpack-internal / 扩展地址六种无函数名帧，函数名记 `UNKNOWN_FUNCTION`、位置照常；匿名回调里抛出的真实 V8 堆栈，第一帧与原始文本一致；从堆栈文本解析出的扩展顶层帧，默认噪声忽略表认得出（D-08 的端到端）。
   - 结果（2026-12-17）：验收红转绿。变异核对：分支去掉 / 列号丢掉 / 退回只认 http 与 file 协议，三条各自至少红 8 条用例。函数名置空那条存活，是等价变异（循环末尾本来就把空函数名归一成 `UNKNOWN_FUNCTION`）。
 
+- [x] **C-30 信封级标签 `context.tags` 不经出口脱敏**（实测；做批 4 的 E-03 读信封基座时发现，不在原清单）
+  - 位置：`packages/core/src/envelope.ts`、`packages/core/src/behaviorEnvelope.ts`（`context` 只对 `events` 做 `maskDeep`）
+  - 问题：`setTag('contact', '13812345678')` 原样上线——两类信封都是 `{"contact":"13812345678","token":"raw-secret"}`。而同一个 `setTag` 落在 track 事件上的标签快照走了事件出口，是 `{ contact: '[phone]' }`：同一个值在 wire 上有两个样子，信封级那个还泄露。用户身份 `context.user` 不脱敏是对的（身份脱了就没法定位到人），标签没有这个理由。
+  - 修复：共用基座（`TransportData.envelopeBase()`）对 `tags` 过 `maskDeep`，两类信封一致；空的不走过场。`context.user` 维持不脱敏，写进 SPEC §3.4 作为明确记录的例外。
+  - 连带：纯数字 ≥10 位的标签值会被遮蔽（与事件里所有字符串同一套规则）。长数字标识当标签用要带字母前缀——README 写明。
+  - 验收（P3）：两类信封的 `context.tags` 手机号遮蔽、凭证键下的值整值遮蔽；普通标签（版本号、9 位数字）原样；与 track 事件上的标签快照一致；`context.user` 原样。
+  - 结果（2026-12-17）：验收红转绿，用例在 `test/core/setContext.test.ts`（C-30 组 4 条）。全量用例没有依赖旧行为的。
+
 ### 5.2 批 2：传输与生命周期
 
 补齐「不丢」的最后几块。
@@ -786,10 +798,18 @@ describe('P7 协议契约', () => {
   - 收什么：只有两类公认没有诊断价值的噪声——`ResizeObserver loop …` 两类消息（整条消息匹配，兼容 `Uncaught ` 前缀与结尾句号）；顶层帧来自浏览器扩展的错误（`chrome-extension` / `moz-extension` / `safari-web-extension` 等，以及 WebKit 的 `webkit-masked-url://`）。`Script error.` 不收——那是真实的跨域脚本错误，只是信息少，修法在页面（给 script 加 `crossorigin`）。
   - 怎么生效：只作用于自动采集，手动上报不受影响（业务自己决定要报的）。先于用户的 `ignoreErrors` 判定，命中计入丢弃账本（`error × filter`），接收端看得到少了多少。只看顶层帧：扩展只出现在更深的帧里，说明是扩展调用了页面代码、错在页面，照常上报。`disableDefaultIgnores: true` 关闭整张表，用户的 `ignoreErrors` 仍然生效。
   - 结果（2026-12-17）：验收全绿，用例 `test/core/defaultIgnores.test.ts`（22 条：端到端 8 条——从 fetch 桩里读信封并核对账本，`isDefaultIgnored` 表驱动 14 条）。变异核对 11 条（规则 5 条、接线 5 条、选项绑定 1 条）全部被杀死。
-- [ ] **D-09 手动上报的上下文与手动面包屑**（对行）
+- [x] **D-09 手动上报的上下文与手动面包屑**（对行）
   - 位置：`packages/core/src/external.ts:22-26`
   - 修复：`CaptureHint` 加 `extra`、`tags`、`fingerprint`；新增 `client.addBreadcrumb()` 并从门面转出。
   - 验收（P3）：`client.captureException(err, { extra: { orderId: 1 }, tags: { plan: 'pro' } })` 的对应字段出现在信封里；`addBreadcrumb` 的条目出现在下一个错误事件的 `breadcrumbs`。
+  - 定下来的形态（与验收草图的出入）：
+    - 事件级上下文三个字段都落在**事件**上：`error.extra`（结构化数据）、`error.tags`（事件级标签）、`error.fingerprint`（自定义分组键）。`tags` 不并入信封级 `context.tags`——一个信封最多装 10 条事件，并进去会串到别的事件上。
+    - `log()` 与 `captureException` / `captureMessage` 接受同一组字段。
+    - `fingerprint` 只管服务端分组（`hash('custom|' + fingerprint)`，脱敏后的原值留在 `customFingerprint`）；SDK 的流量去重键不变——去重管流量，指纹管分组。
+  - 入口做 JSON 快照与限值（`core/structuredData.ts`，与 track 的 props 共用一套规则，原先 `behavior.ts` 里的 `sanitizeProps` 挪到这里）：键数 ≤32 截断；序列化 >2048 字符整个不带、事件照发并告警；抛错 getter 的属性跳过。出口（`toErrorEvent`）再走一遍，盖住 `beforeDataReport` 钩子改过的数据。键数与体积是语义约束，不进 schema——超限的信封照收、两端各自截断；进了 schema 就是整包拒收，连坐同批事件。
+  - 手动面包屑：`addBreadcrumb({ message, category?, level?, data? })`，wire 上是 `{ type: 'Customer', category（缺省 manual）, data: { …, message }, level（缺省 info） }`；`data` 与 `extra` 同上限；`beforePushBreadcrumb` 钩子与环形上限照常生效。core / browser / web 三层都转出，另有 `client.addBreadcrumb`。
+  - 服务端：`normalizeEnvelope` 保留 `error.extra` / `tags`（二次脱敏 + 兜底截断），自定义指纹改写 `fingerprint` 并留下 `customFingerprint`。
+  - 结果（2026-12-17）：验收全绿。用例 `test/core/manualContext.test.ts`（28 条，读的都是 fetch 桩里的信封）、协议 3 条（解析后保留、形状不对拒收、键数不进 schema）、服务端 4 条（保留并二次脱敏、兜底截断、自定义分组键、指纹算法的已知答案）。本组变异核对合计 61 条全部被杀死，构成见 E-03。顺带修了 C-30，S-03 随本条收口。
 
 ### 5.5 批 5：对外能力
 
@@ -803,10 +823,13 @@ describe('P7 协议契约', () => {
   - 位置：`packages/core/src/batchSender.ts`（请求头只有 `Content-Type`）；信封级钩子 `configReportUrl` 只能改地址。
   - 修复：`transportOptions`——静态请求头、每次发送前求值的请求头函数、`withCredentials`。
   - 验收（P3）：配置 `headers: { 'x-tenant': 'a' }` 后 fetch 桩收到该请求头；函数形态每次发送时求值；beacon 通道带不了请求头，文档写明。
-- [ ] **E-03 全局附加上下文 `setContext`**（对行；与 D-09 同组做，协议改的是同一处）
+- [x] **E-03 全局附加上下文 `setContext`**（对行；与 D-09 同组做，协议改的是同一处）
   - 位置：`packages/core/src/client.ts`（只有 `setUser` / `setTag`）。
   - 修复：`setContext(name, obj)` / `clearContext()`，随信封 `context.extra` 上报（值级脱敏、体积上限；字段名先写进 SPEC）。
   - 验收（P3 + P7）：`setContext('checkout', { step: 2 })` 后两类信封的 `context.extra.checkout` 等于 `{ step: 2 }`；`clearContext` 后不带；含手机号的值被遮蔽；服务端 `normalizeEnvelope` 保留。
+  - 定下来的形态：`context.extra` 是 `{ [name]: {…} }`，两类信封共用基座所以都带；`obj` 是调用时刻的 JSON 快照（与事件级 `extra` 同上限：键数 ≤32、序列化 ≤2048 字符）。命名上下文最多 8 个，超出拒绝新项并告警，替换已有的名字不受限——个数上限卡的是内存和每个信封多带的体积，不该惩罚更新。`setContext(name, null)` 删掉一个；`clearContext()` 清空全部，不动 `user` 与 `tags`（登出时配合 `setUser(null)`）。上下文属于 client 实例。字段名先写进 SPEC §3.1 / §3.3；用改动前的 schema 实测过：新字段被剥掉、信封通过。
+  - 服务端：`context.extra` 逐个名字过兜底（键数 / 体积 / 二次脱敏）后留在归一化结果里。第一版只兜了外层对象，里面每个命名上下文没受限，用例抓到后改的。
+  - 结果（2026-12-17）：验收全绿。用例 `test/core/setContext.test.ts`（22 条：E-03 18 条、C-30 4 条）、协议 1 条（schema 保留 + 限值钉在 SPEC 的数字上）、服务端 2 条。本组（与 D-09 合计）变异核对 61 条全部被杀死：快照规则 9、手动入口 11、`setContext` 9、信封基座 3、事件出口 6、行为信封 1、track props 2、限值常量 3、协议 schema 4、服务端 13。其中 2 条（限值常量 8 → 9、20 → 25）第一轮存活：用例按 `LIMITS.xxx` 写期望值，常量一改期望跟着改——补了一条把五个限值钉到 SPEC 数字的用例后才被杀死。
 - [ ] **E-04 帧的业务代码标记与帧改写**（对行）
   - 位置：`packages/core/src/envelope.ts`（`toStackFrames`）；服务端 `computeFingerprint` 取首帧，不看它是不是业务代码。
   - 修复：`stackFrames[].inApp`（按 `inAppInclude` / `inAppExclude` 判定，缺省排除 `node_modules`、浏览器扩展、SDK 自身）；`rewriteFrames` 入参（按规则改写帧 URL，配合 SourceMap 匹配）。
@@ -888,9 +911,9 @@ ADR-10 两步走：`packages/wx` 原生微信包打底，`packages/uniapp` 适�
   - 位置：`apps/server/src/storage/pg/pg-issue.store.ts:21-33`、`apps/server/src/ingest/ingest.service.ts:46-47`
   - 修复：入参先按指纹折叠。
   - 验收（`apps/server/test/pg-metadata.test.ts`）：`upsertIssues(KEY, [fp × 3])` 不抛，只剩 1 行，`first_seen` 取最小。
-- [ ] **S-03 协议新字段的承运**（对行）
+- [x] **S-03 协议新字段的承运**（对行）
   - 验收（`apps/server/test/normalize.test.ts`）：`normalizeEnvelope` 保留 H-02、H-03、H-06、D-09 新增的字段。
-  - 进度（2026-12-17）：H-02 / H-03 / H-06 三项的字段已保留（`error.mechanism` / `handled` 落到归一化事件上，`context.sampleRates` / `dropped` 保留在归一化结果里；落库列未扩展）。D-01 的 `error.causes` 同样落到归一化事件上（每层与外层错误同一套二次脱敏；没带时不留键）。剩 D-09 的字段，随 D-09 收口。
+  - 结果（2026-12-17）：`normalizeEnvelope` 保留 H-02 / H-03 / H-06 / D-01 / D-09 / E-03 的全部新字段——`error.mechanism` / `handled` / `causes` / `extra` / `tags` 落到归一化事件上，自定义分组键改写 `fingerprint` 并留下 `customFingerprint`，`context.sampleRates` / `dropped` / `extra` 留在归一化结果里；没带时不留键。落库列未扩展（归一化只到事件投影这一层，落库归存储层）。用例在 `apps/server/test/normalize.test.ts`（「协议加性扩展的保留」一组）。
 - [ ] **S-04 CI 加 ClickHouse 与 Postgres 容器**（对行）
   - 位置：`.github/workflows/ci.yml` 无 services；`apps/server/test/ch-equivalence.test.ts:111`、`pg-metadata.test.ts:19` 是 `skipIf(!URL)`。
   - 验收：CI 日志里两组各 5 条用例执行而不是 skipped；等价性用例扩到 `visitsReport`、`apiMonitorReport`、`traceLookup`、`errorDetail`。
@@ -917,6 +940,7 @@ ADR-10 两步走：`packages/wx` 原生微信包打底，`packages/uniapp` 适�
   - 第七次显式上调（批 3 第 1 组）：core 24848 → 25312（实测 24804 B），按 `computeLimit` 计算。门禁当时是绿的，但余量 44 B 低于规则余量 496 B，一并重定。增长来自两类信封共用的基座、会话级采样（分桶与雪崩混合）、去重键的两个辅助函数。`shared` 实测 145 → 153 B（版本常量的回落判断），限值不动。
   - 第八次显式上调（批 3 第 2 组）：core 25312 → 27712（实测 27158 B）、protocol 3808 → 4272（实测 4176 B）、browser 8416 → 8496（实测 8325 B）；react 912 → 944、vue 752 → 784、web/react 928 → 944、web/vue 768 → 784（实测未变，是前几组涨的，门禁当时是绿的没回调，这次按 `computeLimit` 一并对齐）。core 与 protocol 超限。增长对应丢弃账本（账本类、各丢弃点的记账、通道与缓存的接线）、采样率上报、错误来源标记；protocol 是两个 schema 与两个可选字段。这次没有按段比对旧版构建（量旧版要检出旧源码；这种办法已经不用，见 §4.0），只读现有产物量了注释占比：core 32% → 33%，和 2026-12-15 的记录持平，增长不是注释撑大的；protocol 的产物里注释占 56%。
   - 第九次显式上调（批 4 第 1 组）：core 27712 → 28272（实测 27716 B）、protocol 4272 → 4400（实测 4311 B）、utils 7584 → 8224（实测 8057 B），均按 `computeLimit` 计算。三个包都超限。这次按 §4.0 的办法在仓库外用 `git worktree` 构建了 HEAD 版本，新旧产物逐包对比（同一压缩方法）：带注释 utils 7425 → 8057（+632）、core 27158 → 27716（+558）、protocol 4176 → 4311（+135）；去掉注释后 utils +565、core +413、protocol +39——**增长大头是代码，不是注释**（与第八次不同：这次注释只涨 67 / 145 / 96 B）。去注释后的产物 diff 核过，新增的就是本组的代码：utils 净增 82 行（cause 链提取、无函数名帧、伪地址归一、列号回落、截断标记），core 新增 35 行（默认忽略表与判定、`causes` 出口映射、过滤入口、选项绑定），没有重复代码或多余依赖混入。utils 涨幅 8.5%——cause 链与堆栈解析两项都在这个包里。
+  - 第十次显式上调（批 4 第 2 组）：core 28272 → 30144（实测 29546 B）、protocol 4400 → 4704（实测 4597 B）超限；browser 8496 → 8528（实测 8346 B）、web 1472 → 1504（实测 1434 B）门禁是绿的，但余量 150 / 38 B 低于规则余量 167 / 64 B，一并按 `computeLimit` 重定。归因同样在仓库外用 `git worktree` 构建 HEAD 版本对比。压缩注释后的最终增长：core +1830（代码 +1168、注释 +662），protocol +286（代码 +66、注释 +220）。**这次的大头是注释**，与第九次相反：第一版 core +1945 / protocol +449 里注释占 777 / 383——schema 与 limits 的字段说明、core 新模块的多行文档注释；把与 SPEC 重复的解释删掉后省了 278 B。代码部分核过去注释后的产物 diff：新增的就是事件级上下文的快照与限值、手动面包屑、`setContext`、基座脱敏；track props 的归一挪进了共用模块（净增约 100 行）。另量了一项：本组 7 条中文告警文案在产物里是 `\uXXXX` 转义，占约 225 B（core 增量的 12%）——保留，与既有的用户可见提示（`setTag` / `track`）是同一种写法，为省一百多字节改文案风格不值当。browser / web 的 +21 / +28 B 是三个新转出。
   - 待看的死代码（L-07 核对时发现，未动，归上面的瘦身后续）：`packages/utils/src/interceptor.ts` 的 `replaceTrackable` / `restoreMethod` / `isMethodReplaced` 全仓没有调用方；`packages/utils/README.md` 还写着 `setFlag` / `getFlag`，这两个函数已经不存在。
   - 未做（独立决定，会改变全部包的度量基准）：产物剥离注释。量纲是「用户下载的字节」，注释不该计入；怎么剥（构建期压空白 / 后处理 / 是否顺带压缩标识符）有取舍，产物的可读性会受影响。做的话 12 个入口的限值要整体重定，单独成一个提交。
 - [ ] **S-06 LICENSE 文件缺失**（对行）
@@ -927,12 +951,12 @@ ADR-10 两步走：`packages/wx` 原生微信包打底，`packages/uniapp` 适�
 
 | 批次                              | 条数 | 完成 |
 | --------------------------------- | ---- | ---- |
-| 批 1 正确性                       | 29   | 29   |
+| 批 1 正确性                       | 30   | 30   |
 | 批 2 传输与生命周期               | 7    | 7    |
 | 批 3 口径                         | 7    | 7    |
-| 批 4 诊断力                       | 9    | 3    |
-| 服务端与门禁最小集                | 6    | 1    |
-| 批 5 对外能力                     | 11   | 0    |
+| 批 4 诊断力                       | 9    | 4    |
+| 服务端与门禁最小集                | 6    | 2    |
+| 批 5 对外能力                     | 11   | 1    |
 | 批 6 小程序                       | 10   | 0    |
 
-C-26 做于批 3 第 2 组，记在批 1；C-27 / C-28 / C-29 做于批 4 第 1 组，记在批 1。
+C-26 做于批 3 第 2 组，记在批 1；C-27 / C-28 / C-29 做于批 4 第 1 组、C-30 做于批 4 第 2 组，都记在批 1；E-03 与 D-09 同组做，记在批 5。

@@ -4,7 +4,14 @@
  */
 
 import { ErrorTypes, BreadCrumbTypes, Severity, SeverityUtils } from '@simple-monitor/types'
-import type { LogTypes, IBreadcrumb, MonitorUser, SeverityLevel } from '@simple-monitor/types'
+import type {
+  LogTypes,
+  IBreadcrumb,
+  MonitorUser,
+  SeverityLevel,
+  EventContext,
+  BreadcrumbPushData,
+} from '@simple-monitor/types'
 import {
   isError,
   extractErrorStack,
@@ -13,13 +20,19 @@ import {
   unknownToString,
   isWxMiniEnv,
   getCurrentRoute,
+  logger,
 } from '@simple-monitor/utils'
+import { LIMITS } from '@simple-monitor/protocol'
 import type { MonitorClient } from './client'
 import { getDefaultMonitorClient } from './global'
 import { markManualCapture } from './manualCapture'
+import { EXTRA_LIMITS, sanitizeFingerprint, sanitizeTags, snapshotRecord } from './structuredData'
 
-/** captureException/captureMessage 的可选提示（S1）：level 缺省 'warning'，tag 进 customTag */
-export interface CaptureHint {
+/**
+ * captureException / captureMessage 的可选提示（S1）：level 缺省 'warning'，tag 进 customTag。
+ * 事件级上下文 extra / tags / fingerprint 见 EventContext（D-09）。
+ */
+export interface CaptureHint extends EventContext {
   /** 字符串字面量（SeverityLevel）——业务面零运行时枚举依赖 */
   level?: SeverityLevel
   tag?: string
@@ -28,6 +41,32 @@ export interface CaptureHint {
    * 接住了但只是吞掉 / 降级时传 false，接收端才分得清「已处理的记录」和「漏出去的异常」。
    */
   handled?: boolean
+}
+
+/** 手动面包屑的入参（addBreadcrumb，D-09） */
+export interface ManualBreadcrumb {
+  /** 这条面包屑说了什么（非空字符串） */
+  message: string
+  /** 分类，缺省 'manual' */
+  category?: string
+  /** 级别，缺省 'info' */
+  level?: SeverityLevel
+  /** 结构化附注：调用时刻的 JSON 快照（上限与 extra 相同）；序列化不了就不带 */
+  data?: Record<string, unknown>
+}
+
+/** 事件级上下文的快照与限值（D-09）：三者各自独立，一个不合规不影响其余 */
+function attachEventContext(error: Record<string, unknown>, context: EventContext): void {
+  if (context.extra !== undefined) {
+    const extra = snapshotRecord(context.extra, EXTRA_LIMITS, 'extra')
+    if (extra) error.extra = extra
+  }
+  if (context.tags !== undefined) {
+    const tags = sanitizeTags(context.tags, LIMITS.maxEventTags)
+    if (tags) error.tags = tags
+  }
+  const fingerprint = sanitizeFingerprint(context.fingerprint)
+  if (fingerprint) error.fingerprint = fingerprint
 }
 
 /**
@@ -62,13 +101,14 @@ export function captureExceptionToClient(
     }
   }
   if (hint?.tag) error.customTag = String(hint.tag)
+  if (hint) attachEventContext(error, hint)
   // 来源标记（H-06）：手动上报缺省按业务已处理，没真正处理的由 hint 如实声明
   error.mechanism = 'manual'
   error.handled = hint?.handled ?? true
   sendManual(error, exception, client)
 }
 
-/** 手动上报一条消息（S1）：LOG_ERROR 通道，level 缺省 Warning */
+/** 手动上报一条消息（S1）：LOG_ERROR 通道，level 缺省 Warning；事件级上下文同样生效（D-09） */
 export function captureMessageToClient(
   message: string,
   hint: CaptureHint | undefined,
@@ -80,6 +120,9 @@ export function captureMessageToClient(
       level: hint?.level ?? Severity.Warning,
       tag: hint?.tag ?? '',
       type: ErrorTypes.LOG_ERROR,
+      extra: hint?.extra,
+      tags: hint?.tags,
+      fingerprint: hint?.fingerprint,
     },
     client
   )
@@ -109,6 +152,9 @@ export function logToClient(
     level = Severity.Critical,
     ex = '',
     type = ErrorTypes.LOG_ERROR,
+    extra,
+    tags,
+    fingerprint,
   }: LogTypes,
   client: MonitorClient
 ): void {
@@ -135,6 +181,8 @@ export function logToClient(
     handled: true,
     ...errorInfo,
   }
+  // 事件级上下文（D-09）
+  attachEventContext(error, { extra, tags, fingerprint })
 
   // 添加到用户行为栈
   const breadcrumb: IBreadcrumb = client.breadcrumb
@@ -179,6 +227,45 @@ export function setTag(key: string, value: string | number | boolean): void {
 /** 设置 consent 授予状态（默认 client 便捷入口，S1） */
 export function setConsent(granted: boolean): void {
   getDefaultMonitorClient().setConsent(granted)
+}
+
+/** 设置命名的附加上下文（默认 client 便捷入口，E-03）；语义见 MonitorClient.setContext */
+export function setContext(name: string, value: Record<string, unknown> | null): void {
+  getDefaultMonitorClient().setContext(name, value)
+}
+
+/** 清空全部附加上下文（默认 client 便捷入口，E-03） */
+export function clearContext(): void {
+  getDefaultMonitorClient().clearContext()
+}
+
+/**
+ * 手动面包屑（D-09）：wire 形态 `{ type: 'Customer', category, data: { …, message }, level }`——
+ * data 里带 message，读的人不用区分字符串型和对象型 data。beforePushBreadcrumb 钩子与环形上限同样生效。
+ */
+export function addBreadcrumbToClient(crumb: ManualBreadcrumb, client: MonitorClient): void {
+  if (!crumb || typeof crumb.message !== 'string' || crumb.message.trim() === '') {
+    logger.warn('addBreadcrumb 需要非空的 message，已忽略')
+    return
+  }
+  // data 是业务对象：入栈前做快照与限值（内存有界），读 getter 抛错不外抛
+  const data =
+    crumb.data === undefined
+      ? undefined
+      : snapshotRecord(crumb.data, EXTRA_LIMITS, 'addBreadcrumb 的 data ')
+  const breadcrumb: IBreadcrumb = client.breadcrumb
+  const entry: BreadcrumbPushData = {
+    type: BreadCrumbTypes.CUSTOMER,
+    category: String(crumb.category ?? 'manual').slice(0, 64),
+    data: { ...data, message: crumb.message.slice(0, LIMITS.breadcrumbData) },
+    level: SeverityUtils.fromString(crumb.level ?? Severity.Info),
+  }
+  breadcrumb.push(entry)
+}
+
+/** 手动面包屑（默认 client 便捷入口，D-09） */
+export function addBreadcrumb(crumb: ManualBreadcrumb): void {
+  addBreadcrumbToClient(crumb, getDefaultMonitorClient())
 }
 
 /** 代码埋点（默认 client 便捷入口）：上报一条 track 事件 */

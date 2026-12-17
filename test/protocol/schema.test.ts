@@ -364,4 +364,65 @@ describe('protocol v1 加性扩展：丢弃账本 / 采样率 / 捕获机制（H
     expect(withCauses(Array.from({ length: 6 }, (_, i) => ({ message: `m${i}` })))).toBe(false)
     expect(withCauses([{ name: 'Error' }])).toBe(false)
   })
+
+  it('手动上下文的加性字段解析后保留，没带时不留键；形状不对拒收（D-09 / E-03）', () => {
+    const envelope = validEnvelope()
+    errorOf(envelope).extra = { orderId: 1, nested: { ok: true } }
+    errorOf(envelope).tags = { plan: 'pro' }
+    errorOf(envelope).fingerprint = 'pay-failed'
+    envelope.context.extra = { checkout: { step: 2 } }
+    const parsed = TransportEnvelopeSchema.parse(envelope)
+
+    expect(errorOf(parsed).extra).toEqual({ orderId: 1, nested: { ok: true } })
+    expect(errorOf(parsed).tags).toEqual({ plan: 'pro' })
+    expect(errorOf(parsed).fingerprint).toBe('pay-failed')
+    expect(parsed.context.extra).toEqual({ checkout: { step: 2 } })
+
+    const bare = TransportEnvelopeSchema.parse(validEnvelope())
+    expect('extra' in bare.context).toBe(false)
+    expect('extra' in errorOf(bare)).toBe(false)
+    expect('tags' in errorOf(bare)).toBe(false)
+    expect('fingerprint' in errorOf(bare)).toBe(false)
+
+    const withError = (error: Record<string, unknown>): boolean =>
+      TransportEnvelopeSchema.safeParse({
+        ...validEnvelope(),
+        events: [{ kind: 'error', error: { type: 'JAVASCRIPT_ERROR', message: 'b', ...error } }],
+      }).success
+    expect(withError({ extra: 'oops' })).toBe(false)
+    expect(withError({ extra: [1, 2] })).toBe(false)
+    expect(withError({ tags: { plan: 1 } })).toBe(false)
+    expect(withError({ fingerprint: 42 })).toBe(false)
+
+    const withContext = (context: unknown): boolean =>
+      TransportEnvelopeSchema.safeParse({ ...validEnvelope(), context }).success
+    expect(withContext({ page: '/', extra: 'oops' })).toBe(false)
+    expect(withContext({ page: '/', extra: { checkout: 'oops' } })).toBe(false)
+  })
+
+  it('键数是语义约束、不进 schema：超限的信封照收，由两端各自截断（整包拒收会连坐同批事件）', () => {
+    const wide = Object.fromEntries(
+      Array.from({ length: LIMITS.extraKeys + 1 }, (_, i) => [`k${i}`, i])
+    )
+    const envelope = validEnvelope()
+    errorOf(envelope).extra = wide
+    errorOf(envelope).tags = Object.fromEntries(
+      Array.from({ length: LIMITS.maxEventTags + 1 }, (_, i) => [`t${i}`, 'v'])
+    )
+    envelope.context.extra = Object.fromEntries(
+      Array.from({ length: LIMITS.maxContextEntries + 1 }, (_, i) => [`c${i}`, wide])
+    )
+
+    const parsed = TransportEnvelopeSchema.parse(envelope)
+    expect(Object.keys(errorOf(parsed).extra ?? {})).toHaveLength(LIMITS.extraKeys + 1)
+    expect(Object.keys(parsed.context.extra ?? {})).toHaveLength(LIMITS.maxContextEntries + 1)
+  })
+
+  it('手动上下文的限值钉在 SPEC §3.3 的数字上（改这里要同时改 SPEC）', () => {
+    expect(LIMITS.extraKeys).toBe(32)
+    expect(LIMITS.extraBytes).toBe(2048)
+    expect(LIMITS.maxContextEntries).toBe(8)
+    expect(LIMITS.maxEventTags).toBe(20)
+    expect(LIMITS.fingerprint).toBe(128)
+  })
 })

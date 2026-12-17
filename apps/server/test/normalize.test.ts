@@ -2,7 +2,7 @@
  * normalize 纯函数测试：kind 归一 / 截断兜底 / 服务端指纹 / 二次脱敏兜底
  */
 import { describe, it, expect } from 'vitest'
-import { PROTOCOL_VERSION, type TransportEnvelope } from '@simple-monitor/protocol'
+import { LIMITS, PROTOCOL_VERSION, type TransportEnvelope } from '@simple-monitor/protocol'
 import { computeFingerprint, fingerprintHash, normalizeEnvelope } from '../src/ingest/normalize'
 
 type FingerprintInput = Parameters<typeof computeFingerprint>[0]
@@ -58,6 +58,31 @@ describe('fingerprintHash / computeFingerprint', () => {
   it('无堆栈退化为 type+message 粒度（与 SDK errorId 对齐）', () => {
     const fp = computeFingerprint({ type: 'X', message: 'm' } as unknown as FingerprintInput)
     expect(fp).toBe(fingerprintHash('X|m|'))
+  })
+
+  it('已知答案：FNV-1a 32 的标准参数（offset basis 2166136261 / 质数 16777619）——fingerprint 是落库的分组主键，参数漂了会悄悄重排全部历史分组', () => {
+    // 期望值由独立的 FNV-1a 32 标准实现算出（按 UTF-16 码元逐个入哈希），不引用被测函数
+    expect(fingerprintHash('')).toBe('811c9dc5')
+    expect(fingerprintHash('a')).toBe('e40c292c')
+    expect(fingerprintHash('a|b|c')).toBe('fa972447')
+    expect(fingerprintHash('提交')).toBe('7bb6fc31')
+  })
+
+  it('自定义分组键（D-09）：message / 堆栈不同的错误带同一个 fingerprint 归为一组；与自动指纹互不相撞', () => {
+    const custom = (message: string, fingerprint: string): string =>
+      computeFingerprint({
+        type: 'JAVASCRIPT_ERROR',
+        message,
+        fingerprint,
+      } as unknown as FingerprintInput)
+    expect(custom('a', 'pay-failed')).toBe(custom('b', 'pay-failed'))
+    expect(custom('a', 'pay-failed')).not.toBe(custom('a', 'other'))
+    // 自定义键与「type + message + 首帧」算出来的指纹不在一个取值空间：同一个词各算各的
+    const plain = computeFingerprint({
+      type: 'X',
+      message: 'custom|pay-failed',
+    } as unknown as FingerprintInput)
+    expect(custom('a', 'pay-failed')).not.toBe(plain)
   })
 })
 
@@ -261,5 +286,78 @@ describe('协议加性扩展的保留（H-02 / H-03 / H-06）', () => {
     expect(causes![0].stackFrames[0]).toMatchObject({ func: 'f', line: 1, column: 2 })
 
     expect('causes' in normalizeEnvelope(envelopeFixture()).events[0].error!).toBe(false)
+  })
+
+  it('手动上下文：error.extra / tags 保留并二次脱敏；自定义 fingerprint 改写分组指纹并留下原值；context.extra 保留（D-09 / E-03）', () => {
+    const env = envelopeFixture()
+    const rawError = (env.events[0] as { error: Record<string, unknown> }).error
+    rawError.extra = { phone: '13812345678', token: 'secret9', orderId: 1 }
+    rawError.tags = { contact: '13812345678', plan: 'pro' }
+    // SDK 出口对 fingerprint 键不脱敏（它当标识键处理）：服务端这一道是唯一防线
+    rawError.fingerprint = 'pay-13812345678'
+    env.context.extra = { checkout: { step: 2, phone: '13812345678' } }
+
+    const result = normalizeEnvelope(env)
+    const error = result.events[0].error!
+    expect(JSON.stringify(error)).not.toContain('13812345678')
+    expect(JSON.stringify(error)).not.toContain('secret9')
+    expect(error.extra).toEqual({ phone: '[phone]', token: '[credential]', orderId: 1 })
+    expect(error.tags).toEqual({ contact: '[phone]', plan: 'pro' })
+    expect(error.customFingerprint).toBe('pay-[phone]')
+    expect(error.fingerprint).toBe(fingerprintHash('custom|pay-[phone]'))
+    expect(JSON.stringify(result.extra)).not.toContain('13812345678')
+    expect(result.extra).toEqual({ checkout: { step: 2, phone: '[phone]' } })
+
+    // 没带时不留键；没带自定义指纹时分组指纹不变
+    const plain = normalizeEnvelope(envelopeFixture())
+    const plainError = plain.events[0].error!
+    expect('extra' in plainError).toBe(false)
+    expect('tags' in plainError).toBe(false)
+    expect('customFingerprint' in plainError).toBe(false)
+    expect(plainError.fingerprint).toBe(
+      fingerprintHash('JAVASCRIPT_ERROR|boom at checkout|http://x.com/app.js:42:7')
+    )
+    expect('extra' in plain).toBe(false)
+  })
+
+  it('手动上下文的兜底（不信任 SDK 出口）：键数、标签个数、长度按 LIMITS 截，体积超限整个不带', () => {
+    const env = envelopeFixture()
+    const rawError = (env.events[0] as { error: Record<string, unknown> }).error
+    rawError.extra = Object.fromEntries(
+      Array.from({ length: LIMITS.extraKeys + 8 }, (_, i) => [`k${i}`, i])
+    )
+    rawError.tags = Object.fromEntries(
+      Array.from({ length: LIMITS.maxEventTags + 8 }, (_, i) =>
+        i === 0 ? ['t'.repeat(80), 'v'.repeat(200)] : [`t${i}`, 'v']
+      )
+    )
+    rawError.fingerprint = 'f'.repeat(LIMITS.fingerprint + 20)
+    env.context.extra = {
+      wide: Object.fromEntries(
+        Array.from({ length: LIMITS.extraKeys + 8 }, (_, i) => [`k${i}`, i])
+      ),
+      huge: { blob: 'x'.repeat(LIMITS.extraBytes + 1) },
+      ok: { step: 2 },
+    }
+
+    const error = normalizeEnvelope(env).events[0].error!
+    expect(Object.keys(error.extra!)).toHaveLength(LIMITS.extraKeys)
+    expect(Object.keys(error.tags!)).toEqual([
+      't'.repeat(64),
+      ...Array.from({ length: LIMITS.maxEventTags - 1 }, (_, i) => `t${i + 1}`),
+    ])
+    expect(error.tags!['t'.repeat(64)]).toBe('v'.repeat(128))
+    expect(error.customFingerprint).toHaveLength(LIMITS.fingerprint)
+    // 命名上下文逐个过限值：超键数的截断，超体积的整个名字不带，合规的原样
+    expect(normalizeEnvelope(env).extra).toEqual({
+      wide: Object.fromEntries(Array.from({ length: LIMITS.extraKeys }, (_, i) => [`k${i}`, i])),
+      ok: { step: 2 },
+    })
+
+    const huge = envelopeFixture()
+    ;(huge.events[0] as { error: Record<string, unknown> }).error.extra = {
+      blob: 'x'.repeat(LIMITS.extraBytes + 1),
+    }
+    expect('extra' in normalizeEnvelope(huge).events[0].error!).toBe(false)
   })
 })

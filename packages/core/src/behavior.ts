@@ -21,6 +21,7 @@ import { bindChannelLifecycle } from './lifecycle'
 import { buildBehaviorEnvelope, type BehaviorEnvelopeContext } from './behaviorEnvelope'
 import { isSessionSampled } from './sampling'
 import type { DropReason } from './drops'
+import { snapshotRecord } from './structuredData'
 
 export interface BehaviorTrackerDeps {
   /** 发送 dsn 取值器（惰性：bindOptions 后才有 trackDsn） */
@@ -43,44 +44,11 @@ export interface BehaviorTrackerDeps {
   readonly recordDrop: (kind: string, reason: DropReason, count?: number) => void
 }
 
-/**
- * props 入缓冲前的归一：
- *  - 逐属性读取隔离——带抛错 getter 的属性跳过、其余照常。props 是业务对象，读属性就是在跑
- *    业务的 getter，异常不能从 track() 抛回业务调用栈；
- *  - 缓冲里存 JSON 归一后的快照（体积校验那次 stringify 的结果 parse 回来）：getter 只在这里
- *    求值一次，业务之后改对象不影响已入队的事件，体积上限按 wire 形态计量，Date 等也已是 JSON 形态；
- *  - 键名枚举或序列化本身抛错（Proxy 陷阱、嵌套对象里的抛错 getter、循环引用）：整个 props 丢弃。
- *    键级细截复杂度高于收益，宁可整弃不造假数据。
- */
+/** props 入缓冲前的归一：规则见 structuredData.snapshotRecord（与手动上报的事件级上下文共用一套） */
 function sanitizeProps(
   props: Record<string, unknown> | undefined
 ): Record<string, unknown> | undefined {
-  if (!props || typeof props !== 'object') return undefined
-  let keys: string[]
-  try {
-    keys = Object.keys(props).slice(0, LIMITS.trackPropsKeys)
-  } catch {
-    return undefined
-  }
-  const out: Record<string, unknown> = {}
-  for (const k of keys) {
-    try {
-      out[k] = props[k]
-    } catch {
-      /* 抛错 getter 的属性：跳过 */
-    }
-  }
-  try {
-    const json = JSON.stringify(out)
-    if (json.length > LIMITS.trackPropsBytes) return undefined
-    const plain: unknown = JSON.parse(json)
-    // props 里的 toJSON 之类的键会让 stringify 的结果不是对象——协议要求 props 是对象，不是就丢弃
-    return plain && typeof plain === 'object' && !Array.isArray(plain)
-      ? (plain as Record<string, unknown>)
-      : undefined
-  } catch {
-    return undefined
-  }
+  return snapshotRecord(props, { keys: LIMITS.trackPropsKeys, bytes: LIMITS.trackPropsBytes })
 }
 
 export class BehaviorTracker {

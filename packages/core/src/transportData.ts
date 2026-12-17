@@ -27,6 +27,7 @@ import {
   isBrowserEnv,
   logger,
   getGlobal,
+  maskDeep,
   validateOption,
   isEmpty,
 } from '@simple-monitor/utils'
@@ -55,6 +56,8 @@ export interface TransportDeps {
   getUser: () => { id?: string; username?: string; email?: string } | undefined
   /** 自由标签（setTag，信封 context.tags，S1） */
   getTags: () => Record<string, string>
+  /** 命名的附加上下文（setContext，信封 context.extra，E-03）；不传视为没有 */
+  getExtra?: () => Record<string, Record<string, unknown>>
   /** consent 是否已授予（requireConsent=false 恒真，S1） */
   isConsentGranted: () => boolean
 }
@@ -83,6 +86,7 @@ export class TransportData implements ITransportData {
   private readonly getViewId: () => string
   private readonly getUser: TransportDeps['getUser']
   private readonly getTags: TransportDeps['getTags']
+  private readonly getExtra: TransportDeps['getExtra']
   private readonly isConsentGranted: TransportDeps['isConsentGranted']
   /** 设备信息快照（采集端 setup 时写入，信封组装取用） */
   deviceInfo?: DeviceInfo
@@ -106,6 +110,7 @@ export class TransportData implements ITransportData {
     this.getViewId = deps.getViewId
     this.getUser = deps.getUser
     this.getTags = deps.getTags
+    this.getExtra = deps.getExtra
     this.isConsentGranted = deps.isConsentGranted
     this.queue = new Queue()
     this.beforeDataReport = undefined
@@ -167,6 +172,8 @@ export class TransportData implements ITransportData {
    * 生效的采样率（H-03）与丢弃账本（H-02）也在这里落信封：账本一结清，计数就随这个信封走。
    */
   envelopeBase(): EnvelopeContext {
+    const tags = this.getTags()
+    const extra = this.getExtra?.() ?? {}
     return {
       apiKey: this.apikey,
       release: this.release,
@@ -179,9 +186,15 @@ export class TransportData implements ITransportData {
       viewId: this.getViewId() || undefined,
       deviceInfo: this.deviceInfo,
       user: this.getUser(),
-      tags: this.getTags(),
+      // 出口兜底脱敏（C-30）：与事件里的字符串同一套规则；空的不走过场
+      tags: Object.keys(tags).length > 0 ? (maskDeep(tags) as Record<string, string>) : tags,
       sampleRates: this.sampleRates(),
       dropped: this.drops.take(),
+      // 附加上下文（E-03）：值是业务对象，同样在出口脱敏；没有设置时不带
+      extra:
+        Object.keys(extra).length > 0
+          ? (maskDeep(extra) as Record<string, Record<string, unknown>>)
+          : undefined,
     }
   }
 

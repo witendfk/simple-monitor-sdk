@@ -56,7 +56,12 @@ export {
   setUser,
   setTag,
   setConsent,
+  setContext,
+  clearContext,
+  addBreadcrumb,
+  addBreadcrumbToClient,
   type CaptureHint,
+  type ManualBreadcrumb,
 } from './external'
 export { matchesPattern } from './transportData'
 

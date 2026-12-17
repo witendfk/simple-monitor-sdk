@@ -50,6 +50,19 @@ export interface ErrorCauseData {
   stack?: any[]
 }
 
+/**
+ * 手动上报的事件级上下文（D-09，wire 上是 error.extra / error.tags / error.fingerprint）：
+ * captureException / captureMessage / log 的入参都带上这三项。上 wire 前做 JSON 快照并受限值约束。
+ */
+export interface EventContext {
+  /** 结构化数据：调用时刻的 JSON 快照（带抛错 getter 的属性跳过；序列化不了或超限就不带，事件照发） */
+  extra?: Record<string, unknown>
+  /** 这条事件自己的标签。与信封级 context.tags 分开放——一个信封最多装 10 条事件，并进去会串到别的事件上 */
+  tags?: Record<string, string | number | boolean>
+  /** 自定义分组键：带上它时服务端指纹取 hash('custom|' + fingerprint)，SDK 的流量去重键不变 */
+  fingerprint?: string
+}
+
 export interface ReportDataType {
   type?: string
   message?: string
@@ -80,10 +93,16 @@ export interface ReportDataType {
   viewId?: string
   /** 怎么被捕获的（H-06） */
   mechanism?: ErrorMechanism
-  /** 业务有没有处理它：手动上报缺省 true，全局处理器与框架错误处理器为 false；非异常类错误不带 */
+  /** 业务有没有处理它：手动上报缺省 true，全局错误处理器与框架错误处理器为 false；非异常类错误不带 */
   handled?: boolean
   /** 错误链（D-01）：由外到内，cause 链上每一层一项；没有 cause 时不带 */
   causes?: ErrorCauseData[]
+  /** 事件级上下文（D-09）：已做快照与限值的 extra；只有手动上报带 */
+  extra?: Record<string, unknown>
+  /** 事件级标签（D-09）：键 ≤64、值 ≤128 字符；只有手动上报带 */
+  tags?: Record<string, string>
+  /** 自定义分组键（D-09）：≤128 字符；只有手动上报带 */
+  fingerprint?: string
 }
 
 export function isReportDataType(data: FinalReportType): data is ReportDataType {

@@ -40,4 +40,15 @@ export const LIMITS = {
   maxDropEntries: 64,
   /** 错误链（error.causes）层数上限（SDK 侧到上限截断，保留靠外的层） */
   maxErrorCauses: 5,
+  /* ---- 手动上下文（D-09 / E-03）：语义约束，两端各自截断 ---- */
+  /** extra 类数据的键数上限（超出截断，保留先写入的键） */
+  extraKeys: 32,
+  /** extra 类数据序列化后的字符数上限（超出整个丢弃） */
+  extraBytes: 2048,
+  /** setContext 命名上下文的个数上限（超出拒绝新项） */
+  maxContextEntries: 8,
+  /** 单条手动上报的事件级标签数上限 */
+  maxEventTags: 20,
+  /** 自定义分组键的长度上限（字符） */
+  fingerprint: 128,
 } as const

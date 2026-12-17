@@ -11,6 +11,7 @@ import type {
   ReportDataType,
 } from '@simple-monitor/types'
 import { interceptStr, mask, maskDeep, sanitizePageUrl } from '@simple-monitor/utils'
+import { EXTRA_LIMITS, sanitizeFingerprint, sanitizeTags, snapshotRecord } from './structuredData'
 import {
   LIMITS,
   PROTOCOL_VERSION,
@@ -49,6 +50,8 @@ export interface EnvelopeContext {
   sampleRates?: SampleRates
   /** 丢弃账本（H-02）：信封组装时从账本结账 */
   dropped?: DropEntry[]
+  /** 命名的附加上下文（E-03）：调用方（envelopeBase）已在出口脱敏；没有设置时不带 */
+  extra?: Record<string, Record<string, unknown>>
 }
 
 /** ReportDataType.stack 的帧形状（url/func/line/column，多余字段由 schema 剥离） */
@@ -75,6 +78,13 @@ function toCauses(causes: unknown): ErrorCause[] | undefined {
     stackFrames: toStackFrames(c?.stack),
   }))
   return list.length > 0 ? list : undefined
+}
+
+/**
+ * 事件级上下文的出口兜底（D-09）：钩子改过的数据、旧版缓冲里的数据也从这里上 wire，再走一遍限值；不带 label，静默丢弃。
+ */
+function toExtra(extra: unknown): Record<string, unknown> | undefined {
+  return extra === undefined ? undefined : snapshotRecord(extra, EXTRA_LIMITS)
 }
 
 /**
@@ -162,6 +172,10 @@ export function toErrorEvent(data: ReportDataType, breadcrumbs?: BreadcrumbPushD
       mechanism: data.mechanism,
       handled: data.handled,
       causes: toCauses(data.causes),
+      // 事件级上下文（D-09）：只有手动上报带；值随整个 events 过出口脱敏
+      extra: toExtra(data.extra),
+      tags: data.tags === undefined ? undefined : sanitizeTags(data.tags, LIMITS.maxEventTags),
+      fingerprint: sanitizeFingerprint(data.fingerprint),
       viewId: data.viewId ? String(data.viewId) : undefined,
       http: http
         ? {
@@ -324,6 +338,7 @@ export function buildEnvelope(ctx: EnvelopeContext, events: MonitorEvent[]): Tra
       tags: ctx.tags,
       sampleRates: ctx.sampleRates,
       dropped: ctx.dropped,
+      extra: ctx.extra,
     },
     // 出口兜底脱敏：入口三件套之外的性能 detail / 手动上报旁路在此统一收口。
     // 幂等（已脱敏结构再走一遍不变），error.http.url 的「遮蔽保 query」设计不受影响。

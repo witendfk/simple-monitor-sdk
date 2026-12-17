@@ -89,6 +89,12 @@ export const ErrorPayloadSchema = z.object({
   handled: z.boolean().optional(),
   /** 错误链（D-01）：由外到内，最多 LIMITS.maxErrorCauses 层；一条事件承载整条链 */
   causes: z.array(ErrorCauseSchema).max(LIMITS.maxErrorCauses).optional(),
+  /** 事件级结构化数据（D-09）：JSON 快照 */
+  extra: z.record(z.string(), z.unknown()).optional(),
+  /** 事件级标签（D-09），与信封级 context.tags 分开放 */
+  tags: z.record(z.string(), z.string()).optional(),
+  /** 自定义分组键（D-09） */
+  fingerprint: z.string().optional(),
   http: HttpPayloadSchema.optional(),
 })
 
@@ -301,6 +307,8 @@ export const TransportEnvelopeSchema = z.object({
     sampleRates: SampleRatesSchema.optional(),
     /** 丢弃账本（H-02 加性扩展）：挂在下一个组装的信封上随它走，没有丢弃时不带 */
     dropped: z.array(DropEntrySchema).max(LIMITS.maxDropEntries).optional(),
+    /** 命名的附加上下文（E-03）：setContext 设置 */
+    extra: z.record(z.string(), z.record(z.string(), z.unknown())).optional(),
   }),
   events: z.array(EventSchema).min(1).max(LIMITS.maxEventsPerEnvelope),
 })
