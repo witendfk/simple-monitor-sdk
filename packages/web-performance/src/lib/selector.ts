@@ -5,6 +5,10 @@
  *
  * 只取标签、id、class 与兄弟序号——不取文本内容，也不取属性值：href / data-* 里常带业务数据，
  * 归因字段默认就得是隐私安全的。总长不超过 SELECTOR_MAX_LENGTH。
+ *
+ * 这份实现与 `packages/browser/src/selector.ts`（全埋点点击用）是同一条规则的两份拷贝：
+ * 引擎的产物零运行时依赖、可以单独加载，所以不能抽到公共包里去 import。
+ * 两份的代码必须保持一致——test/browser/selector.test.ts 比对源码并跑同一张期望表。
  */
 const MAX_DEPTH = 5
 const MAX_CLASSES = 3
@@ -17,10 +21,9 @@ const escapeIdent = (value: string): string =>
     : value.replace(/[^\w-]/g, '')
 
 const selectorOf = (element: unknown): string | undefined => {
-  if (!element || typeof (element as Element).tagName !== 'string') return undefined
   const parts: string[] = []
   // 元素是宿主的 DOM：读属性 / 父节点抛错（被改过的访问器、已 detach 的奇怪节点）就到此为止，
-  // 保留已经取到的路径后缀——归因是附加信息，不允许影响指标本身
+  // 保留已经取到的路径后缀——选择器是附加信息，不允许影响调用它的采集
   try {
     let node: Element | null = element as Element
     for (let depth = 0; node && node.nodeType === 1 && depth < MAX_DEPTH; depth++) {

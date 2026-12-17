@@ -77,6 +77,8 @@ app.use(MonitorVue)
 
 性能数据带路由归因：每个指标在定稿 / 采集时刻打上当时的路由（纯数字段归一后的路径，与错误的 `viewId` 同一口径），SPA 路由切换时 LCP / CLS / INP / LongTask / LoAF 按视图定稿上报。一个性能事件只装一个视图的指标，事件的 `viewId` 是 wire 上的 `perf.viewId`（[SPEC §3.2](../../docs/SPEC.md)）。浏览器对 LCP 的限制见 [web-performance README](../web-performance/README.md)「SPA 路由归因」。
 
+行为域默认全关：PV、停留时长、全埋点点击用 `behavior: { pageView, dwell, click, clickIgnoreSelectors }` 显式开启；曝光（`data-expose`）与声明式埋点（`data-track`）在元素上声明即可，不需要开关。开关与字段规则见 [browser README](../browser/README.md)「行为域采集」。
+
 ### `destroy(): void`
 停止全部监控，之后可以重新 `init`（StrictMode 的双重调用、HMR、测试隔离、运行中换配置）：
 

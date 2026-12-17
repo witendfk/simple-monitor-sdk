@@ -35,7 +35,13 @@ export class Options {
   /** consent 门控（S1）：true 时未 setConsent(true) 前行为/性能/API 域不发送，错误域不受限 */
   requireConsent: boolean = false
   /** 行为埋点域开关（默认全关，接入方显式开启——显式 API trackPageView 不受此限） */
-  behavior: { pageView: boolean; dwell: boolean } = { pageView: false, dwell: false }
+  behavior: {
+    pageView: boolean
+    dwell: boolean
+    click: boolean
+    /** 点击黑名单（CSS 选择器）：这里没有 DOM、校验不了合法性，非法条目在采集时跳过 */
+    clickIgnoreSelectors: string[]
+  } = { pageView: false, dwell: false, click: false, clickIgnoreSelectors: [] }
   onRouteChange?: InitOptions['onRouteChange']
 
   /** 数组配置的绑定校验：元素必须是 string 或 RegExp，否则整体忽略 */
@@ -109,6 +115,11 @@ export class Options {
     if (options.behavior && typeof options.behavior === 'object') {
       this.behavior.pageView = options.behavior.pageView === true
       this.behavior.dwell = options.behavior.dwell === true
+      this.behavior.click = options.behavior.click === true
+      const selectors = options.behavior.clickIgnoreSelectors
+      this.behavior.clickIgnoreSelectors = Array.isArray(selectors)
+        ? selectors.filter((s): s is string => typeof s === 'string' && s.trim() !== '')
+        : []
     }
     validateOption(onRouteChange, 'onRouteChange', 'function') &&
       (this.onRouteChange = onRouteChange)

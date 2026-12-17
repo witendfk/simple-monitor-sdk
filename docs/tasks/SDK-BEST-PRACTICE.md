@@ -99,6 +99,10 @@
 - **视图切换在微任务里完成**：门面 / 编排用例里两次导航之间要 `await` 微任务（真实页面里隔着任务边界）；要验「同一个任务里」的行为就同步连着调。
 - **改了 LCP / CLS / INP 的采集器，conformance 必须跑**：`pnpm test:conformance` 是与官方库同页双跑的偏差断言；fake entry 测不出「和真实浏览器的条目对不对得上」。
 - **变异核对里的「存活」先分等价变异和用例缺口**：批 4 第 3 组 3 条存活——2 条等价（`catch` 里多余的返回；只调换两次同步计算的先后，上报顺序不变），1 条是用例区分不出来（`firstVisited` 的效果被别的闭锁挡住，只有「pageshow 之前切走」才看得出）。等价的去掉多余代码，缺口的补用例。
+- **事件监听器里的异常要用 window 的 `error` 事件断言**：`dispatchEvent` 不会把监听器里抛出的异常交回调用方，`expect(() => el.click()).not.toThrow()` 对「监听器向宿主页面抛了异常」永远是绿的。挂一个 `window.addEventListener('error', spy)`，断言它没被调用（jsdom 把监听器与 MutationObserver 回调里的异常都上报到这里）。批 4 第 4 组的两条「读不了的宿主 DOM」用例第一版就是这样空过的，变异核对时才看出来。
+- **MutationObserver 的回调是微任务**：`await vi.advanceTimersByTimeAsync(0)` 排空。IntersectionObserver 在 jsdom 里没有，桩成「只记下被观察的元素、由用例决定何时报告相交」。要断言监听范围与 `destroy()` 之后的断开，spy `MutationObserver.prototype` 的 `observe` / `disconnect`。范例 `test/browser/exposeDynamic.test.ts`。
+- **web-performance 的产物必须零运行时依赖**：对工作区包只能有 `import type`。oracle 一致性用例是拿一个静态服务器只托管这一个 dist、在页面里当原生 ES 模块加载的——多出一条运行时 import（裸模块名）它就加载失败、一直等到超时。批 4 第 4 组想把选择器抽到 utils 时踩到，改成了引擎与 browser 各留一份、用测试锁一致（`test/browser/selector.test.ts`：同一张期望表跑两份，再比对去注释后的源码）。
+- **服务端的 typecheck 包含测试文件**：SDK 各包的 `tsconfig` 把测试排除在外，`apps/server` 没有。批 4 第 4 组的用例把行映射的返回值（`dwell_ms` 是数值）直接传给只收 `Record<string, string>` 的读出函数，`pnpm test`（vitest 不做类型检查）全绿，到 `pnpm --filter @simple-monitor/server typecheck` 才红。ClickHouse 以 JSONEachRow 查回时每一列都是字符串，往返用例要按这个形态喂数据。
 
 ### 4.1 P1 纯函数（表驱动）
 
@@ -376,7 +380,7 @@ describe('P5 性能编排（独占一个文件：模块级状态 + 永久监听�
 
 ### 4.6 P6 行为域
 
-适用：PV、曝光、`track()`。现有范例 `test/core/behaviorExplicit.test.ts`、`test/browser/behaviors.test.ts`。
+适用：PV、曝光、`track()`、全埋点点击。现有范例 `test/core/behaviorExplicit.test.ts`、`test/browser/behaviors.test.ts`、`test/browser/autoClick.test.ts`（点击；独占文件——页面级的 click 监听每页只装一次，全部用例共用）、`test/browser/exposeDynamic.test.ts`（曝光的动态 DOM，含 IntersectionObserver 桩）。
 
 ```ts
 // @vitest-environment jsdom
@@ -407,7 +411,7 @@ describe('P6 行为域', () => {
 })
 ```
 
-行为域的缓冲可以从 `client.behavior.sender.groups` 读（写法见 `behaviorExplicit.test.ts:56-70`）。
+行为域的缓冲可以从 `client.behavior.sender.groups` 读（写法见 `behaviorExplicit.test.ts:56-70`；click 事件在单独的一组，键是 dsn 加后缀，读的时候把各组摊平）。
 
 ### 4.7 P7 协议契约
 
@@ -810,14 +814,31 @@ describe('P7 协议契约', () => {
     - 引擎对事件源的路由**只订阅一次**、内部转发（CCP 结束首访期也走这条转发）。事件总线对同 id 的重复订阅是拒绝而不是替换，各指标自己订阅的话，后一个会被静默丢掉。
     - 视图定稿的上报是非紧急的，交接期间的数据由 C-31 保障。
   - 结果（2026-12-17）：验收全绿。用例 `test/web-performance/softNavigation.test.ts`（7 条，批量形态：按视图上报、首次输入后不造数、四个指标的视图重累计、重定向链、同任务内切换 + 隐藏、零重报、视图来源抛错隔离）、`test/web-performance/softNavigationImmediate.test.ts`（4 条，立即形态：CCP 经转发、路由只订阅一次、LCP 按视图、零重报）、`test/web-performance/ccpRouteRelay.test.ts`（1 条：首屏被导航打断后不再产出 ACT / CCP）、`test/web-performance/storeView.test.ts`（6 条：入库打标、收尾收集与异常隔离）、`test/web-performance/vitalsReporting.test.ts`（+3 条：三个指标的视图收尾单指标语义）、`test/web/perfView.test.ts`（1 条：门面端到端，读 beacon 里的信封）、`test/web/perfReport.test.ts`（+5 条：按视图拆分的纯函数）、`test/core/perfSplitRows.test.ts`（+3 条事件级 viewId）、`apps/server/test/normalize.test.ts`（+1 条）、`test/protocol/schema.test.ts`（+3 条）。本组变异核对 78 条全部被杀死（store 2、选择器 6、LCP 9、CLS 4、INP 5、long-task 1、LoAF 12、上报器 4、引擎编排 17、门面 5、core 与传输 8、协议 3、服务端 2），另有 1 条等价变异剔除。全量 739 passed / 10 skipped（本组新增 78 条）。
-- [ ] **D-05 全埋点点击**（对行）
+- [x] **D-05 全埋点点击**（对行）
   - 问题：点击只进面包屑。
   - 修复：`behavior.click` 开关，产出独立的 click 事件，带选择器和截断后的文本，支持黑名单，默认关。
   - 验收（P6）：开启后点击按钮，`pendingCount` 加 1，payload 的 `behaviorType` 是 `click`，文本过 `mask`；黑名单选择器不采。
-- [ ] **D-06 曝光支持动态 DOM**（对行）
+  - 做法：协议加性新增 `behaviorType: 'click'` 分支（`selector?` / `tagName` / `text?` / `href?`）；采集在 browser 的 `behaviors.ts`，与 `data-track` 同一条 capture 监听、事件时刻看开关；采样、预算、consent 与 `disabled` 门控全部走 `BehaviorTracker.sendBehavior` 的既有链路，不另起一套。
+  - 与验收的出入 / 定下来的取舍：
+    - 兼容处理（验收没提）：`behavior` 是按 `behaviorType` 的判别联合，改动前的 schema 对含 click 的信封整包拒收（`invalid_union_discriminator`；与 PV 同包时 PV 一起丢，只有 v1.1 四类的对照包通过）。所以行为通道内再分一层：v1.1 四类与 api 事件同组，后加的 `behaviorType` 各自成组（`BatchSender.add` 的 `partition`，目的地址仍取组内载荷的 dsn）。旧服务端拒收的只是点击那一组，计入 `behavior × rejected`。
+    - 文本规则比「截断后的文本」多三条隐私线：表单控件与可编辑区域一律不读（用户敲进去的内容不是「按钮上的字」）；submit / button / reset 类 input 只读 `value` 属性；读 `textContent` 不读 `innerText`（后者强制布局，每次点击触发一次就是在伤宿主）。先脱敏再截断，总长 50（标记算在内，与点击面包屑同一规则）。
+    - 多带了 `tagName` 与 `href`（验收只提选择器和文本）：选择器 id 优先时看不出标签名；链接目标只有 `href` 属性拿得到，取法与 PV url 同一出口策略，`tel:` / `mailto:` / `javascript:` 不取，非 `a` / `area` 元素上的同名属性不读。
+    - 黑名单 `behavior.clickIgnoreSelectors`：目标或其祖先命中即不采，计入丢弃账本 `behavior × filter`；非法选择器在采集时跳过并告警（绑定时没有 DOM，校验不了）。
+    - 与 `data-track` 并存、不去重：声明式是语义层，这里是全量层，各算各的。按带 `data-track` 的元素跳过会让全量层变成「没声明的那一部分」，热力图与点击率就有偏。
+    - 选择器没有抽到公共包：引擎的产物零运行时依赖、可以单独加载（oracle 一致性用例就是直接加载 dist），第一版把它挪到 utils 后 conformance 立刻红。改回引擎里一份、browser 里一份，`test/browser/selector.test.ts` 用同一张期望表跑两份并比对去注释后的源码（见 §4.0）。
+    - 服务端最小集：`behavior_events` 是 `CREATE TABLE IF NOT EXISTS` 的定列表、没有迁移机制，不为新类型加列（存量卷会在写入时报未知列，整批行为事件卡在重试队列）——click 的 `tagName` / `text` / `href` 打包进既有的 `props` 列、读出时还原到顶层，Memory 与 CH 两种形态的明细经同一组纯函数保持同构。真实 ClickHouse 上的往返没有验证（本机没有为它起新卷），锁定它的是不连库的纯函数用例。
+  - 结果（2026-12-17）：验收全绿。用例 `test/browser/autoClick.test.ts`（14 条：默认关、字段、脱敏与截断的先后、表单控件与可编辑区域、链接目标、读不了的目标不抛异常、黑名单与丢弃账本、与 `data-track` 并存、会话采样、选项绑定）、`test/core/behaviorPartition.test.ts`（5 条：分组的定量 / 离场 / 失败回调 / 行为通道分组 / api 不分组）、`test/web/facadeClick.test.ts`（2 条：门面透传）、`apps/server/test/behaviorClick.test.ts`（5 条）、`test/protocol/schema.test.ts`（+2 条）、`test/browser/selector.test.ts`（15 条：同一张期望表跑引擎与 browser 两份选择器，外加一条源码一致性）。本组变异核对 71 条全部被杀死：点击采集 20、分组 7、选项绑定 3、选择器 16（两份各 8）、服务端 8、协议 3、曝光 14。第一轮 4 条存活：2 条是用例区分不出来（`use` 元素上取了个归一后为空的地址；监听器里的异常 `not.toThrow` 抓不到），补了用例；2 条是等价变异（属性记录里多余的 `hasAttribute` 判断、MutationObserver 回调里多余的 `boundClient` 判断），删了代码并把「destroy 后断开监听」改成直接断言 `disconnect`。
+- [x] **D-06 曝光支持动态 DOM**（对行）
   - 位置：`packages/browser/src/behaviors.ts:219-227`
   - 问题：只在 init 和 load 扫描一次，注释却写「轮询扫描」；还向宿主 DOM 写 `data-expose-done` 属性。
   - 验收（P6）：load 后动态插入 `[data-expose]` 并让 IntersectionObserver 桩报告相交，600ms 后 1 条 expose；宿主 DOM 无新增属性。
+  - 做法：MutationObserver 监听整篇文档的节点新增与 `data-expose` 属性变化（`childList` + `subtree` + `attributeFilter`），新出现的元素交给 `registerExpose` 登记一次（WeakSet 去重）；停留定时器从挂在元素上的属性换成 WeakMap；`destroy()` 时断开、重新 init 时重接；`load` 事件的第二次扫描不再需要。
+  - 与验收的出入 / 定下来的取舍：
+    - 「宿主 DOM 无新增属性」按更严的口径做：连 SDK 自己的属性也不往元素上挂（原来有 `__exposeTimer`）。
+    - 监听范围收窄到节点新增与这一个属性，回调里先按 `nodeType` 滤掉文本节点——文本更新是最常见的变更，不能让它走到后面靠抛错被拦下。
+    - 监听是常开的，没有 `data-expose` 的页面也付这份开销：懒启动做不到，首屏没有、之后才插入第一个 `data-expose` 元素的页面正是这条验收要覆盖的形态，它只能靠监听发现。开销压到了「每条记录对新增节点做一次子树查询」。
+    - 属性记录不分增、删、改，一律交给登记函数：它自己会去重，不必先判断属性还在不在。
+  - 结果（2026-12-17）：验收全绿。用例 `test/browser/exposeDynamic.test.ts`（10 条：验收场景、宿主 DOM 无新增属性、整棵子树、属性后加、移除再插回不重复、移出视口清定时器、重复相交、监听范围、destroy 断开与重接、读不了的新增节点不抛异常）——此前曝光没有任何直接用例。变异核对 E 组 14 条全部被杀死。
 - [x] **D-07 堆栈解析测试**（对行；实测 V8 与 JSC 的基本帧可解析）
   - 位置：`packages/utils/src/parser.ts`；`test/utils/` 下没有它的测试。
   - 验收（P1 表驱动）：V8（含 `async` 帧和 eval 帧）、JSC（`@` 形式、`[native code]`、eval 帧）、Gecko（含 `columnNumber` 回落）三组 fixture，每帧断言 url、func、line、column。
@@ -973,6 +994,7 @@ ADR-10 两步走：`packages/wx` 原生微信包打底，`packages/uniapp` 适�
   - 第九次显式上调（批 4 第 1 组）：core 27712 → 28272（实测 27716 B）、protocol 4272 → 4400（实测 4311 B）、utils 7584 → 8224（实测 8057 B），均按 `computeLimit` 计算。三个包都超限。这次按 §4.0 的办法在仓库外用 `git worktree` 构建了 HEAD 版本，新旧产物逐包对比（同一压缩方法）：带注释 utils 7425 → 8057（+632）、core 27158 → 27716（+558）、protocol 4176 → 4311（+135）；去掉注释后 utils +565、core +413、protocol +39——**增长大头是代码，不是注释**（与第八次不同：这次注释只涨 67 / 145 / 96 B）。去注释后的产物 diff 核过，新增的就是本组的代码：utils 净增 82 行（cause 链提取、无函数名帧、伪地址归一、列号回落、截断标记），core 新增 35 行（默认忽略表与判定、`causes` 出口映射、过滤入口、选项绑定），没有重复代码或多余依赖混入。utils 涨幅 8.5%——cause 链与堆栈解析两项都在这个包里。
   - 第十次显式上调（批 4 第 2 组）：core 28272 → 30144（实测 29546 B）、protocol 4400 → 4704（实测 4597 B）超限；browser 8496 → 8528（实测 8346 B）、web 1472 → 1504（实测 1434 B）门禁是绿的，但余量 150 / 38 B 低于规则余量 167 / 64 B，一并按 `computeLimit` 重定。归因同样在仓库外用 `git worktree` 构建 HEAD 版本对比。压缩注释后的最终增长：core +1830（代码 +1168、注释 +662），protocol +286（代码 +66、注释 +220）。**这次的大头是注释**，与第九次相反：第一版 core +1945 / protocol +449 里注释占 777 / 383——schema 与 limits 的字段说明、core 新模块的多行文档注释；把与 SPEC 重复的解释删掉后省了 278 B。代码部分核过去注释后的产物 diff：新增的就是事件级上下文的快照与限值、手动面包屑、`setContext`、基座脱敏；track props 的归一挪进了共用模块（净增约 100 行）。另量了一项：本组 7 条中文告警文案在产物里是 `\uXXXX` 转义，占约 225 B（core 增量的 12%）——保留，与既有的用户可见提示（`setTag` / `track`）是同一种写法，为省一百多字节改文案风格不值当。browser / web 的 +21 / +28 B 是三个新转出。
   - 第十一次显式上调（批 4 第 3 组）：protocol 4704 → 4800（实测 4699 B）、web 1504 → 1696（实测 1632 B）、web-performance 10576 → 13072（实测 12803 B）超限；core 30144 → 30304（实测 29703 B）门禁是绿的，但余量 441 B 低于规则余量 594 B，一并按 `computeLimit` 重定。归因同样在仓库外用 `git worktree` 构建 HEAD 版本逐包对比。压缩注释后的最终增长：web-performance +2440（代码 +2118、注释 +322），protocol +102（代码 +29、注释 +73），web +198（代码 +185、注释 +13）。protocol 与 web 的第一版是 +213 / +350，注释占 182 / 164——字段说明与门面转换函数的多行文档注释进了产物，把与 SPEC 重复的解释删掉后省了 111 / 152 B。web-performance 的大头是代码：LoAF 的累加器与采集器、归因选择器、四个指标的归因与视图收尾、上报器的待交接队列、路由的转发；去注释后的产物 1238 → 1517 行（净增 279 行），新增的标识符全是本组的（`selectorOf` / `lcpAttribution`、`createLongFrameAccumulator` / `toSample` / `initLongFrame`、`inFlight`、`setViewId` / `readViewId` / `relayRoute` / `switching`、`collectViewEnds` / `runIsolated`，以及各采集器重整出来的 `feed` / `snapshot` / `finalize`），没有重复代码或多余依赖混入。
+  - 第十二次显式上调（批 4 第 4 组）：browser 8528 → 9936（实测 9740 B）、protocol 4800 → 4864（实测 4768 B）超限；core 30304 → 30608（实测 30005 B）门禁是绿的，但余量 299 B 低于规则余量 600 B，一并按 `computeLimit` 重定；web-performance 13072 → 13056（实测 12787 B）随最终产物回调。归因同样在仓库外用 `git worktree` 构建 HEAD 版本逐包对比。最终增长：browser +1394（代码 +1377、注释 +17）——点击采集（黑名单判定、文本与链接目标的取法）和 MutationObserver 的登记约 +1000，选择器在 browser 里的那份拷贝约 +390；core +302（代码 +214、注释 +88：分组与选项绑定）；protocol 第一版 +287 里注释占 263，把与 SPEC 重复的字段说明压掉后是 +69（代码 +23、注释 +46）。去注释后的产物 diff 核过，browser 与 core 的新增全是本组的代码，没有重复代码或多余依赖混入。utils 中途接过选择器（+396），发现它让引擎的产物多出一条运行时 import 后改了回去，最终与 HEAD 持平（实测 8057 B，限值没动）。
   - 待看的死代码（L-07 核对时发现，未动，归上面的瘦身后续）：`packages/utils/src/interceptor.ts` 的 `replaceTrackable` / `restoreMethod` / `isMethodReplaced` 全仓没有调用方；`packages/utils/README.md` 还写着 `setFlag` / `getFlag`，这两个函数已经不存在。
   - 未做（独立决定，会改变全部包的度量基准）：产物剥离注释。量纲是「用户下载的字节」，注释不该计入；怎么剥（构建期压空白 / 后处理 / 是否顺带压缩标识符）有取舍，产物的可读性会受影响。做的话 12 个入口的限值要整体重定，单独成一个提交。
 - [ ] **S-06 LICENSE 文件缺失**（对行）
@@ -986,9 +1008,9 @@ ADR-10 两步走：`packages/wx` 原生微信包打底，`packages/uniapp` 适�
 | 批 1 正确性                       | 31   | 31   |
 | 批 2 传输与生命周期               | 7    | 7    |
 | 批 3 口径                         | 7    | 7    |
-| 批 4 诊断力                       | 9    | 7    |
+| 批 4 诊断力                       | 9    | 9    |
 | 服务端与门禁最小集                | 6    | 2    |
 | 批 5 对外能力                     | 11   | 1    |
 | 批 6 小程序                       | 10   | 0    |
 
-合计 81 条，完成 55 条。C-26 做于批 3 第 2 组，记在批 1；C-27 / C-28 / C-29 做于批 4 第 1 组、C-30 做于批 4 第 2 组、C-31 做于批 4 第 3 组，都记在批 1；E-03 与 D-09 同组做，记在批 5。
+合计 81 条，完成 57 条。C-26 做于批 3 第 2 组，记在批 1；C-27 / C-28 / C-29 做于批 4 第 1 组、C-30 做于批 4 第 2 组、C-31 做于批 4 第 3 组，都记在批 1；E-03 与 D-09 同组做，记在批 5。批 4 至此全部完成。

@@ -51,6 +51,19 @@ function sanitizeProps(
   return snapshotRecord(props, { keys: LIMITS.trackPropsKeys, bytes: LIMITS.trackPropsBytes })
 }
 
+/**
+ * v1.1 就有的四类 behaviorType：改动前的服务端认得，彼此同组；之后新加的各自成组——
+ * 旧服务端遇到不认识的值会把整个信封判为非法，分开后它拒收的只是新类型那一组（docs/SPEC.md §3.5）。
+ */
+const V11_BEHAVIOR_TYPES: ReadonlySet<string> = new Set([
+  'page_view',
+  'page_dwell',
+  'expose',
+  'track',
+])
+const partitionOf = (behaviorType: string): string | undefined =>
+  V11_BEHAVIOR_TYPES.has(behaviorType) ? undefined : behaviorType
+
 export class BehaviorTracker {
   private readonly sender: BatchSender
   private count = 0
@@ -143,7 +156,11 @@ export class BehaviorTracker {
       }
       this.count += 1
     }
-    this.sender.add(dsn, event as unknown as Record<string, unknown>)
+    this.sender.add(
+      dsn,
+      event as unknown as Record<string, unknown>,
+      event.kind === 'behavior' ? partitionOf(event.behavior.behaviorType) : undefined
+    )
   }
 
   /** 测试观测：当前缓冲的行为事件数 */

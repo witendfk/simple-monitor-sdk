@@ -203,6 +203,14 @@ export const BehaviorPayloadSchema = z.discriminatedUnion('behaviorType', [
     tags: z.record(z.string(), z.string()).optional(),
     from: z.enum(['api', 'declarative']),
   }),
+  z.object({
+    behaviorType: z.literal('click'),
+    /** 采集与隐私规则见 docs/SPEC.md §2.2「全埋点点击」 */
+    selector: z.string().max(LIMITS.behaviorName).optional(),
+    tagName: z.string(),
+    text: z.string().optional(),
+    href: z.string().max(LIMITS.behaviorName).optional(),
+  }),
 ])
 
 /** api 单事件：成功请求明细（吞吐/耗时/状态码分布聚合源；4xx/5xx 仍走 error.http） */

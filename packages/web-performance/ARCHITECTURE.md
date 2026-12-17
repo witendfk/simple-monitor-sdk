@@ -102,7 +102,7 @@ flowchart LR
 | [store.ts](src/lib/store.ts) | 指标中央仓库（Map）+ 批量 flush 的两件事 + 视图打标 | `set/get/has/getValues`；`addFinalizer/runFinalizers`（终值定稿，先于取数）；`drain`（取走待报指标并标记已报，批量上报用它而不是 `getValues()`）。`set` 在入库那一刻打上 store 当前的视图 id（`setViewId`，路由切换时更新；没有视图来源时不留键），`set(key, value, false)` 只更新快照、不进待报集合（视图结束时已经单独报过的指标） |
 | [createReporter.ts](src/lib/createReporter.ts) | 把指标封装成 IReportData 交给业务 | **普通**走 `requestIdleCallback`（不阻塞主线程）；**紧急**(unload) 同步回调（否则页面销毁回调永不触发，数据全丢）。空闲交接期间的数据记在待交接队列里：页面首次隐藏时同步送齐，实例销毁时清掉 |
 | [viewEnd.ts](src/lib/viewEnd.ts) | 路由切换时的视图收尾 | `collectViewEnds` 跑一遍视图级指标登记的收尾函数，把有数据的指标收成一批；`runIsolated` 保证单个收尾抛错就地隔离——它跑在宿主的路由流程里 |
-| [selector.ts](src/lib/selector.ts) | Vitals 归因用的元素选择器 | id 优先，否则标签 + class（≤3 个），再否则 `:nth-child` 路径后缀（≤5 层、到 body 为止）；不取文本内容与属性值 |
+| [selector.ts](src/lib/selector.ts) | Vitals 归因用的元素选择器 | id 优先，否则标签 + class（≤3 个），再否则 `:nth-child` 路径后缀（≤5 层、到 body 为止）；不取文本内容与属性值。全埋点点击（`packages/browser/src/selector.ts`）用同一条规则的另一份拷贝——本包的产物零运行时依赖、可以单独加载，所以不抽公共包；两份由 `test/browser/selector.test.ts` 锁一致 |
 | [proxyHandler.ts](src/lib/proxyHandler.ts) | 劫持 fetch / xhr / history | CCP 用；fetch 的 resource 归一化为 url string（`normalizeResource`） |
 
 ---
@@ -125,7 +125,7 @@ flowchart LR
 - **数据源**：`observe('largest-contentful-paint')`。
 - **关键实现**：每次推送都更新 `lcp.value`（浏览器只推"当前最大"），只接受前台事件。
 - **终止**：`onHidden` **或** `click`/`keydown`（用户首次交互即定格——这是 LCP 定义的一部分）。
-- **归因**（`detail`，与官方 web-vitals 的 attribution 同算法）：元素选择器（[selector.ts](src/lib/selector.ts)）、资源 URL（去 query / hash）与三个子阶段——`resourceLoadDelay`（请求发起 − 页面激活）、`resourceLoadDuration`（请求 → 响应结束）、`elementRenderDelay`（响应结束 → 绘制）。文本类 LCP 没有资源阶段：前两个为 0。
+- **归因**（`detail`，与官方 web-vitals 的 attribution 同算法）：元素选择器（[selector.ts](src/lib/selector.ts)：id 优先，否则标签 + class（≤3 个），再否则 `:nth-child` 路径后缀（≤5 层、到 body 为止），不取文本内容与属性值）、资源 URL（去 query / hash）与三个子阶段——`resourceLoadDelay`（请求发起 − 页面激活）、`resourceLoadDuration`（请求 → 响应结束）、`elementRenderDelay`（响应结束 → 绘制）。文本类 LCP 没有资源阶段：前两个为 0。
 - **SPA**：路由切换即视图边界——当前视图的候选定稿上报（带这个视图的 `viewId`），新视图重新开始采。
 - **边界**（Chromium 131 实测）：用户首次输入之后 Chrome 不再产生 LCP 候选，新视图的内容不比此前页面上最大的内容更大时也没有候选。所以「新视图一个 LCP」只对没有输入的导航成立；其余情况新视图没有 LCP，不上报也不造数。
 - **坑**：页面秒卸载 / 后台加载时可能没采到 entry，旧实现用 `{}` 初始化 → `startTime` 为 `undefined` → **上报 NaN**。现已改 `undefined` 初始 + guard（[getLCP.ts](src/metrics/getLCP.ts)）。旧实现还用 `store.has` 终身只取首次值——SPA 的第二个视图起 LCP 永远是第一个视图的。

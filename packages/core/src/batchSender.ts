@@ -40,8 +40,12 @@ const KEEPALIVE_MAX_BYTES = 60_000
 /** beacon 单次上限（浏览器约 64KB，超限自动拆批——ADR-8 增补 7） */
 const BEACON_MAX_BYTES = 64 * 1024
 
-/** 缓冲中的一条载荷：目的地址 + 已就绪的事件数据（对 BatchSender 不透明，只负责按 dsn 分组投递） */
+/** 缓冲中的一条载荷：目的地址 + 已就绪的事件数据（对 BatchSender 不透明，只负责按组投递） */
 type Payload = { dsn: string; data: any }
+
+/** 组键：默认是 dsn；带 partition 时同一地址下再分组（行为通道把新 behaviorType 分开，见 behavior.ts） */
+const groupKey = (dsn: string, partition?: string): string =>
+  partition ? `${dsn}\n${partition}` : dsn
 
 export type ChannelState = 'active' | 'leaving'
 
@@ -83,10 +87,10 @@ const replayInFlight = new WeakMap<EnvelopeCache, Promise<void>>()
 
 export class BatchSender {
   private state: ChannelState = 'active'
-  /** dsn → 缓冲的载荷（保持到达顺序） */
+  /** 组键 → 缓冲的载荷（保持到达顺序；同组一定同 dsn） */
   private groups = new Map<string, Payload[]>()
   private timer: ReturnType<typeof setTimeout> | null = null
-  /** 进行中的 flush（按 dsn）：防并发重复发送同一组；后来的 flush 等它结束再发期间新入队的 */
+  /** 进行中的 flush（按组）：防并发重复发送同一组；后来的 flush 等它结束再发期间新入队的 */
   private inFlight = new Map<string, Promise<boolean>>()
   private readonly cache: EnvelopeCache
   /** destroy 后不再有任何发送行为：入队、重试、重放、离场全部停 */
@@ -148,21 +152,23 @@ export class BatchSender {
 
   /**
    * 入队一条已就绪的载荷。leaving 状态下直接同步走 beacon。
+   * partition：同一 dsn 下再分组（见 groupKey）；不传即按 dsn 一组。
    */
-  add(dsn: string, data: any): void {
+  add(dsn: string, data: any, partition?: string): void {
     if (!dsn || this.destroyed) return
     if (this.state === 'leaving') {
       this.flushLeaving([{ dsn, data }])
       return
     }
-    let group = this.groups.get(dsn)
+    const key = groupKey(dsn, partition)
+    let group = this.groups.get(key)
     if (!group) {
       group = []
-      this.groups.set(dsn, group)
+      this.groups.set(key, group)
     }
     group.push({ dsn, data })
     // 同组请求在途期间事件照样入队（flush 会等在途结束再发，不并发重发），组必须自限防无界
-    // 膨胀（§3.7 P1）：超缓冲上限丢最老——监控数据可容忍丢失，对齐队列 MAXLEN「丢最老」语义
+    // 膨胀（§3.7 P1）：超缓冲上限丢最老——监控数据可容忍丢失，对齐队列 MAXLEN「丢最旧」语义
     if (group.length >= MAX_BUFFERED_PER_DSN) {
       const oldest = group.shift()!
       logger.warn(`batchSender buffer overflow for ${dsn}, dropped oldest event`)
@@ -170,20 +176,20 @@ export class BatchSender {
     }
     if (group.length >= MAX_BATCH_EVENTS) {
       // 同组已有请求在途时这次 flush 不会立即发，但触发源不会丢：它等着在途结束再发
-      void this.flush(dsn)
+      void this.flush(key)
       return
     }
     this.scheduleTimer()
   }
 
-  /** 通道进入离场：立即同步 flush（beacon），不再缓冲。按 dsn 逐组发 */
+  /** 通道进入离场：立即同步 flush（beacon），不再缓冲。逐组发 */
   markLeaving(): void {
     if (this.state === 'leaving' || this.destroyed) return
     this.state = 'leaving'
     this.clearTimer()
-    // 逐组发：信封的目的地址取自组内第一条，把多个 dsn 的缓冲摊成一批会让 B 组的事件投到
+    // 逐组发：信封的目的地址取自组内第一条，把多个组的缓冲摊成一批会让 B 组的事件投到
     // A 的地址，而且只发得出一个 beacon。flush 在离场态走的是同步的 beacon 分支
-    for (const dsn of [...this.groups.keys()]) void this.flush(dsn)
+    for (const key of [...this.groups.keys()]) void this.flush(key)
   }
 
   /** 通道恢复活跃（pageshow/visible：复位旧版粘滞 bug 的正确形态） */
@@ -210,34 +216,35 @@ export class BatchSender {
   /** 立即 flush 全部组（定时器到期 / 手动 flush / 测试）。返回所有缓冲是否都被服务端确认 */
   flushAll(): Promise<boolean> {
     if (this.destroyed) return Promise.resolve(false)
-    const sends = [...this.groups.keys()].map((dsn) => this.flush(dsn))
+    const sends = [...this.groups.keys()].map((key) => this.flush(key))
     return Promise.all(sends).then((results) => results.every(Boolean))
   }
 
   /**
-   * flush 指定组：组装信封 → 发送（fetch + 重试 + 离库兜底）。返回这组的缓冲是否被服务端确认
-   * （没有缓冲也算确认；被 beforeSend 钩子主动取消的不算失败，那是配置意图）。
+   * flush 指定组（key：没有 partition 时就是 dsn）：组装信封 → 发送（fetch + 重试 + 离库兜底）。
+   * 返回这组的缓冲是否被服务端确认（没有缓冲也算确认；被 beforeSend 钩子主动取消的不算失败，
+   * 那是配置意图）。
    *
    * 同组已有请求在途时不并发（防重发），也不放弃：等它结束，再把期间新入队的一并发出去。
    * 在途期间到期的定时器、满 10 条的定量触发都走这里——触发源不会被在途吞掉。
    * 在途那一次的失败同样计入：调用方问的是「缓冲里的都送到了吗」。
    */
-  flush(dsn: string): Promise<boolean> {
+  flush(key: string): Promise<boolean> {
     if (this.destroyed) return Promise.resolve(false)
     if (this.state === 'leaving') {
-      const group = this.groups.get(dsn)
+      const group = this.groups.get(key)
       if (!group) return Promise.resolve(true)
-      this.groups.delete(dsn)
+      this.groups.delete(key)
       return Promise.resolve(this.flushLeaving(group))
     }
-    const running = this.inFlight.get(dsn)
+    const running = this.inFlight.get(key)
     if (running) {
-      return running.then((sent) => this.flush(dsn).then((rest) => sent && rest))
+      return running.then((sent) => this.flush(key).then((rest) => sent && rest))
     }
-    const group = this.groups.get(dsn)
+    const group = this.groups.get(key)
     if (!group || group.length === 0) return Promise.resolve(true)
-    const run = this.sendGroup(dsn, group)
-    this.inFlight.set(dsn, run)
+    const run = this.sendGroup(key, group)
+    this.inFlight.set(key, run)
     return run
   }
 
@@ -246,14 +253,16 @@ export class BatchSender {
    * 定时器触发的 flush 是 fire-and-forget（void），任何异常必须就地消化——
    * 监控 SDK 自身不允许产生 unhandled rejection（CI 事故同类纪律）
    */
-  private sendGroup(dsn: string, payloads: Payload[]): Promise<boolean> {
-    this.groups.delete(dsn)
+  private sendGroup(key: string, payloads: Payload[]): Promise<boolean> {
+    this.groups.delete(key)
     this.clearTimer()
     // 其他组仍在缓冲时必须重挂定时器：定时器是全局共享的，
     // 否则 A 组 flush 会吃掉 B 组唯一的触发源（滞留到下一个事件进来）
     if (this.groups.size > 0) {
       this.scheduleTimer()
     }
+    // 目的地址取组内第一条的 dsn：带 partition 的组键里多了后缀，不能当 URL 用
+    const dsn = payloads[0].dsn
     return this.sendWithRetry(dsn, payloads)
       .catch((error) => {
         logger.error('flush error:', error)
@@ -261,7 +270,7 @@ export class BatchSender {
         return false
       })
       .finally(() => {
-        this.inFlight.delete(dsn)
+        this.inFlight.delete(key)
       })
   }
 

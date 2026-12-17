@@ -219,6 +219,42 @@ describe('protocol v1.1 行为域（M7 ADR-8 加性扩展）', () => {
     expect(r.success && r.data.events).toHaveLength(4)
   })
 
+  it('kind behavior：click（全埋点点击，D-05）是加性分支，selector / text / href 可省', () => {
+    const r = validateEnvelope({
+      ...base(),
+      events: [
+        {
+          kind: 'behavior',
+          behavior: {
+            behaviorType: 'click',
+            selector: '#buy',
+            tagName: 'button',
+            text: '购买',
+            href: '/order#/list',
+          },
+        },
+        { kind: 'behavior', behavior: { behaviorType: 'click', tagName: 'a' } },
+      ],
+    })
+    expect(r.success).toBe(true)
+    expect(r.success && r.data.events).toHaveLength(2)
+  })
+
+  it('kind behavior：click 的 selector / href 超长被拒（LIMITS.behaviorName，与 expose 同规则）', () => {
+    const tooLong = (field: string): ReturnType<typeof validateEnvelope> =>
+      validateEnvelope({
+        ...base(),
+        events: [
+          {
+            kind: 'behavior',
+            behavior: { behaviorType: 'click', tagName: 'button', [field]: '#'.repeat(200) },
+          },
+        ],
+      })
+    expect(tooLong('selector').success).toBe(false)
+    expect(tooLong('href').success).toBe(false)
+  })
+
   it('kind api：成功请求明细通过；behavior 名超长被拒（LIMITS）', () => {
     expect(
       validateEnvelope({

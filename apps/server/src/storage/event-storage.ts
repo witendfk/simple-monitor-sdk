@@ -86,6 +86,8 @@ export const STORAGE_TOKEN = 'STORAGE'
  * 行为明细的规范输出形状（Memory 与 CH 两形态共用同一函数，equivalence 测试锁定）。
  * 输入是行为载荷的键值视图：Memory 直接传 payload，CH 从分表列回填同名键。
  * 停留时长统一输出 dwellMs（page_dwell.activeMs / expose.dwellMs 归一）。
+ * 全埋点点击（D-05）的专属字段 tagName / text / href 也是顶层输出：Memory 直接来自载荷，
+ * CH 从 props 列还原后传入（behavior_events 不为它加列，见 clickhouse.storage）。
  */
 export function behaviorDetailFields(b: Record<string, unknown>): Record<string, unknown> {
   const str = (k: string): string | undefined =>
@@ -103,6 +105,9 @@ export function behaviorDetailFields(b: Record<string, unknown>): Record<string,
     ...(str('utmMedium') ? { utmMedium: str('utmMedium') } : {}),
     ...(str('utmCampaign') ? { utmCampaign: str('utmCampaign') } : {}),
     ...(str('selector') ? { selector: str('selector') } : {}),
+    ...(str('tagName') ? { tagName: str('tagName') } : {}),
+    ...(str('text') ? { text: str('text') } : {}),
+    ...(str('href') ? { href: str('href') } : {}),
     ...(dwell !== undefined && dwell > 0 ? { dwellMs: dwell } : {}),
     ...(str('from') ? { from: str('from') } : {}),
   }

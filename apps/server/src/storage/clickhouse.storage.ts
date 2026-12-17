@@ -4,7 +4,8 @@
  *
  * 明细完整性（P2 验收）：behavior_events 保留事件名/属性/PV 来源（UTM）/停留时长，
  * api_events 保留 method/url/status/duration/trace_id——与 Memory 形态明细等价
- * （equivalence 测试锁定）。聚合优先读物化视图的口径由 M8 查询层接入，本层直查明细。
+ * （equivalence 测试锁定）。全埋点点击（D-05）的专属字段打包在 behavior_events.props 列里，
+ * 不为新 behaviorType 加列（见 rowProps）。聚合优先读物化视图的口径由 M8 查询层接入，本层直查明细。
  */
 import { Injectable, type OnApplicationShutdown } from '@nestjs/common'
 import { createClient, type ClickHouseClient } from '@clickhouse/client'
@@ -100,6 +101,23 @@ function commonHead(e: NormalizedEvent, ts: string): HeadRow {
   }
 }
 
+/** click 的专属字段（D-05）：behavior_events 不为它加列——打包进既有的 props 列 */
+const CLICK_FIELD_KEYS = ['tagName', 'text', 'href'] as const
+
+/**
+ * 行的 props 列：track 是埋点属性；click 是专属字段（打包，读出时由 behaviorRowToDetail 还原）；
+ * 其余类型为空。behavior_events 是 CREATE TABLE IF NOT EXISTS 的定列表、没有迁移机制：
+ * 加列会让存量卷在写入时报未知列，整批行为事件卡在重试队列——所以不加列。
+ */
+function rowProps(type: string, b: Record<string, unknown>): string {
+  if (type !== 'click') return b['props'] !== undefined ? JSON.stringify(b['props']) : ''
+  const packed: Record<string, unknown> = {}
+  for (const key of CLICK_FIELD_KEYS) {
+    if (typeof b[key] === 'string' && b[key] !== '') packed[key] = b[key]
+  }
+  return Object.keys(packed).length > 0 ? JSON.stringify(packed) : ''
+}
+
 /**
  * behavior 明细到列的映射（与 Memory 形态 recentBehaviors 输出同构，equivalence 锁定）。
  * 返回新对象不改写入参——载荷在队列重放时会复用。
@@ -117,7 +135,7 @@ export function behaviorEventToRow(e: NormalizedEvent, ts: string): BehaviorRow 
     ...commonHead(e, ts),
     behavior_type: e.type,
     name: str('name'),
-    props: b['props'] !== undefined ? JSON.stringify(b['props']) : '',
+    props: rowProps(e.type, b),
     tags: b['tags'] !== undefined ? JSON.stringify(b['tags']) : '',
     url: str('url'),
     load_type: str('loadType'),
@@ -128,6 +146,42 @@ export function behaviorEventToRow(e: NormalizedEvent, ts: string): BehaviorRow 
     selector: str('selector'),
     dwell_ms: dwell,
     from_source: str('from'),
+  }
+}
+
+/**
+ * behavior_events 的查询行 → 行为明细（recentBehaviors 的每行输出，与 Memory 形态同构）。
+ * click 的专属字段从 props 列还原到顶层，props 本身不出现在明细里。
+ */
+export function behaviorRowToDetail(r: Record<string, string>): Record<string, unknown> {
+  const isClick = r.behavior_type === 'click'
+  const props = r.props ? (JSON.parse(r.props) as Record<string, unknown>) : undefined
+  const clickFields: Record<string, unknown> = {}
+  if (isClick && props) {
+    for (const key of CLICK_FIELD_KEYS) {
+      if (typeof props[key] === 'string') clickFields[key] = props[key]
+    }
+  }
+  return {
+    behaviorType: r.behavior_type,
+    type: r.behavior_type,
+    ts: new Date(r.ts.replace(' ', 'T') + 'Z').toISOString(),
+    sessionId: r.sessionId,
+    page: r.page,
+    ...behaviorDetailFields({
+      name: r.name,
+      props: isClick ? undefined : props,
+      url: r.url,
+      loadType: r.load_type,
+      referrerHost: r.referrer_host,
+      utmSource: r.utm_source,
+      utmMedium: r.utm_medium,
+      utmCampaign: r.utm_campaign,
+      selector: r.selector,
+      activeMs: Number(r.dwell_ms) > 0 ? Number(r.dwell_ms) : undefined,
+      from: r.from_source,
+      ...clickFields,
+    }),
   }
 }
 
@@ -440,26 +494,7 @@ export class ClickHouseStorage implements IEventStorage, OnApplicationShutdown {
       format: 'JSONEachRow',
     })
     const rows = await rs.json<Record<string, string>>()
-    return rows.map((r) => ({
-      behaviorType: r.behavior_type,
-      type: r.behavior_type,
-      ts: new Date(r.ts.replace(' ', 'T') + 'Z').toISOString(),
-      sessionId: r.sessionId,
-      page: r.page,
-      ...behaviorDetailFields({
-        name: r.name,
-        props: r.props ? JSON.parse(r.props) : undefined,
-        url: r.url,
-        loadType: r.load_type,
-        referrerHost: r.referrer_host,
-        utmSource: r.utm_source,
-        utmMedium: r.utm_medium,
-        utmCampaign: r.utm_campaign,
-        selector: r.selector,
-        activeMs: Number(r.dwell_ms) > 0 ? Number(r.dwell_ms) : undefined,
-        from: r.from_source,
-      }),
-    }))
+    return rows.map(behaviorRowToDetail)
   }
 
   /** 错误趋势：小时桶（零桶不补——前端补零；与 Memory 实现的窗口语义一致由调用方约定） */

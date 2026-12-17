@@ -52,10 +52,20 @@ export interface InitOptions
    * 行为埋点域开关（默认全关——采集决定权在接入方，量由接入方负责）：
    *  - pageView: true 自动采集 PV（首次加载 + 路由变更，含来源归因）
    *  - dwell: true 自动结算停留时长
+   *  - click: true 全埋点点击——每次点击产出一条独立的 click 行为事件（目标选择器 / 标签名 /
+   *    脱敏截断后的文本 / 链接目标），与点击面包屑、data-track、track() 并存、互不替代；
+   *    采样与预算走行为通道（trackSampleRate 按会话、单会话 500 条）
+   *  - clickIgnoreSelectors: 点击黑名单（CSS 选择器）——点击目标或其祖先命中即不采，计入丢弃账本；
+   *    非字符串与空串在绑定时丢弃
    *  手动形态：trackPageView()（SPA 在 router 钩子里自己调，时机完全由接入方掌握）；
    *  曝光/代码埋点本就是声明式/显式调用，不受此开关影响。
    */
-  behavior?: { pageView?: boolean; dwell?: boolean }
+  behavior?: {
+    pageView?: boolean
+    dwell?: boolean
+    click?: boolean
+    clickIgnoreSelectors?: string[]
+  }
 }
 
 /** 业务用户身份（setUser；随信封 context.user 上报，S1） */
