@@ -103,6 +103,7 @@
 - **MutationObserver 的回调是微任务**：`await vi.advanceTimersByTimeAsync(0)` 排空。IntersectionObserver 在 jsdom 里没有，桩成「只记下被观察的元素、由用例决定何时报告相交」。要断言监听范围与 `destroy()` 之后的断开，spy `MutationObserver.prototype` 的 `observe` / `disconnect`。范例 `test/browser/exposeDynamic.test.ts`。
 - **web-performance 的产物必须零运行时依赖**：对工作区包只能有 `import type`。oracle 一致性用例是拿一个静态服务器只托管这一个 dist、在页面里当原生 ES 模块加载的——多出一条运行时 import（裸模块名）它就加载失败、一直等到超时。批 4 第 4 组想把选择器抽到 utils 时踩到，改成了引擎与 browser 各留一份、用测试锁一致（`test/browser/selector.test.ts`：同一张期望表跑两份，再比对去注释后的源码）。
 - **服务端的 typecheck 包含测试文件**：SDK 各包的 `tsconfig` 把测试排除在外，`apps/server` 没有。批 4 第 4 组的用例把行映射的返回值（`dwell_ms` 是数值）直接传给只收 `Record<string, string>` 的读出函数，`pnpm test`（vitest 不做类型检查）全绿，到 `pnpm --filter @simple-monitor/server typecheck` 才红。ClickHouse 以 JSONEachRow 查回时每一列都是字符串，往返用例要按这个形态喂数据。
+- **改了服务端存储（或它的行映射）就要连真实 ClickHouse 跑一次等价性用例**：`apps/server/test/ch-equivalence.test.ts` 要设 `CLICKHOUSE_URL` 才跑，CI 里跳过；不连库的纯函数用例证明不了「在真库上读得回来」。本机跑法：`docker compose -p <独立项目名> up -d` 起一个全新卷（独立项目名是为了不碰已有的容器和数据卷；端口被占时用 override 文件改宿主端口），然后 `CLICKHOUSE_URL=http://localhost:8123 CLICKHOUSE_USERNAME=default CLICKHOUSE_PASSWORD=monitor pnpm exec vitest run apps/server/test/ch-equivalence.test.ts`，跑完 `docker compose -p <独立项目名> down -v`。**汇报里还有「没验证」的时候，不要把它留成遗留项再推送**——先补上，或者把它摆出来让用户决定。
 
 ### 4.1 P1 纯函数（表驱动）
 
@@ -826,8 +827,8 @@ describe('P7 协议契约', () => {
     - 黑名单 `behavior.clickIgnoreSelectors`：目标或其祖先命中即不采，计入丢弃账本 `behavior × filter`；非法选择器在采集时跳过并告警（绑定时没有 DOM，校验不了）。
     - 与 `data-track` 并存、不去重：声明式是语义层，这里是全量层，各算各的。按带 `data-track` 的元素跳过会让全量层变成「没声明的那一部分」，热力图与点击率就有偏。
     - 选择器没有抽到公共包：引擎的产物零运行时依赖、可以单独加载（oracle 一致性用例就是直接加载 dist），第一版把它挪到 utils 后 conformance 立刻红。改回引擎里一份、browser 里一份，`test/browser/selector.test.ts` 用同一张期望表跑两份并比对去注释后的源码（见 §4.0）。
-    - 服务端最小集：`behavior_events` 是 `CREATE TABLE IF NOT EXISTS` 的定列表、没有迁移机制，不为新类型加列（存量卷会在写入时报未知列，整批行为事件卡在重试队列）——click 的 `tagName` / `text` / `href` 打包进既有的 `props` 列、读出时还原到顶层，Memory 与 CH 两种形态的明细经同一组纯函数保持同构。真实 ClickHouse 上的往返没有验证（本机没有为它起新卷），锁定它的是不连库的纯函数用例。
-  - 结果（2026-12-17）：验收全绿。用例 `test/browser/autoClick.test.ts`（14 条：默认关、字段、脱敏与截断的先后、表单控件与可编辑区域、链接目标、读不了的目标不抛异常、黑名单与丢弃账本、与 `data-track` 并存、会话采样、选项绑定）、`test/core/behaviorPartition.test.ts`（5 条：分组的定量 / 离场 / 失败回调 / 行为通道分组 / api 不分组）、`test/web/facadeClick.test.ts`（2 条：门面透传）、`apps/server/test/behaviorClick.test.ts`（5 条）、`test/protocol/schema.test.ts`（+2 条）、`test/browser/selector.test.ts`（15 条：同一张期望表跑引擎与 browser 两份选择器，外加一条源码一致性）。本组变异核对 71 条全部被杀死：点击采集 20、分组 7、选项绑定 3、选择器 16（两份各 8）、服务端 8、协议 3、曝光 14。第一轮 4 条存活：2 条是用例区分不出来（`use` 元素上取了个归一后为空的地址；监听器里的异常 `not.toThrow` 抓不到），补了用例；2 条是等价变异（属性记录里多余的 `hasAttribute` 判断、MutationObserver 回调里多余的 `boundClient` 判断），删了代码并把「destroy 后断开监听」改成直接断言 `disconnect`。
+    - 服务端最小集：`behavior_events` 是 `CREATE TABLE IF NOT EXISTS` 的定列表、没有迁移机制，不为新类型加列（存量卷会在写入时报未知列，整批行为事件卡在重试队列）——click 的 `tagName` / `text` / `href` 打包进既有的 `props` 列、读出时还原到顶层，Memory 与 CH 两种形态的明细经同一组纯函数保持同构。这条在真实 ClickHouse 上的往返是**推送之后才补验证的**（2026-12-17）：`7bbae7b` 推上去的时候只有不连库的纯函数用例，汇报里写了「没验证」，被问「可以推送了嘛」时却没把这个缺口带回来就推了。补法：修掉 S-01 的 DDL 逗号、起一个全新卷，给 `apps/server/test/ch-equivalence.test.ts` 加上 click 事件与 `props` 列的断言，在真实 ClickHouse 24.8 上 6 / 6 通过；对着真库把打包、还原、明细各改坏一次都被它抓住。
+  - 结果（2026-12-17）：验收全绿。用例 `test/browser/autoClick.test.ts`（14 条：默认关、字段、脱敏与截断的先后、表单控件与可编辑区域、链接目标、读不了的目标不抛异常、黑名单与丢弃账本、与 `data-track` 并存、会话采样、选项绑定）、`test/core/behaviorPartition.test.ts`（5 条：分组的定量 / 离场 / 失败回调 / 行为通道分组 / api 不分组）、`test/web/facadeClick.test.ts`（2 条：门面透传）、`apps/server/test/behaviorClick.test.ts`（5 条，不连库）、`apps/server/test/ch-equivalence.test.ts`（推送后补：明细一致那条加了点击断言，另加一条「专属字段落在 props 列」；要设 `CLICKHOUSE_URL` 才跑）、`test/protocol/schema.test.ts`（+2 条）、`test/browser/selector.test.ts`（15 条：同一张期望表跑引擎与 browser 两份选择器，外加一条源码一致性）。本组变异核对 71 条全部被杀死：点击采集 20、分组 7、选项绑定 3、选择器 16（两份各 8）、服务端 8、协议 3、曝光 14。第一轮 4 条存活：2 条是用例区分不出来（`use` 元素上取了个归一后为空的地址；监听器里的异常 `not.toThrow` 抓不到），补了用例；2 条是等价变异（属性记录里多余的 `hasAttribute` 判断、MutationObserver 回调里多余的 `boundClient` 判断），删了代码并把「destroy 后断开监听」改成直接断言 `disconnect`。
 - [x] **D-06 曝光支持动态 DOM**（对行）
   - 位置：`packages/browser/src/behaviors.ts:219-227`
   - 问题：只在 init 和 load 扫描一次，注释却写「轮询扫描」；还向宿主 DOM 写 `data-expose-done` 属性。
@@ -956,9 +957,10 @@ ADR-10 两步走：`packages/wx` 原生微信包打底，`packages/uniapp` 适�
 
 只保留验证 SDK 数据所需的几项。
 
-- [ ] **S-01 ClickHouse DDL 语法错误**（对行）
+- [x] **S-01 ClickHouse DDL 语法错误**（对行）
   - 位置：`docker/clickhouse/init.sql:131`（类型与 COMMENT 之间多了逗号，全新卷初始化失败）
   - 验收：全新卷 `docker compose up`，三容器 healthy。
+  - 结果（2026-12-17）：验收通过。先复现——用带错的 init.sql 起全新卷，ClickHouse 初始化时 `DB::Exception: Syntax error`（`behavior_events` 表的 `behavior_type` 行），容器退出。去掉那个逗号后，用独立的 compose 项目名（`-p sm-verify`，不碰已有的容器和数据卷）起全新卷，三容器 5 秒内 healthy；本机 5432 被别的项目占用，postgres 的宿主端口用 override 文件映射到 15432（容器内不变）。随后在这个全新卷上实跑了 `ch-equivalence`（6 / 6）与 `pg-metadata`（5 / 5），验证完 `down -v` 清掉。
 - [ ] **S-02 PG 批量 upsert 同批同指纹抛错，整信封进死信**（对行，依据 PostgreSQL 文档语义，未实机执行）
   - 位置：`apps/server/src/storage/pg/pg-issue.store.ts:21-33`、`apps/server/src/ingest/ingest.service.ts:46-47`
   - 修复：入参先按指纹折叠。
@@ -1009,8 +1011,8 @@ ADR-10 两步走：`packages/wx` 原生微信包打底，`packages/uniapp` 适�
 | 批 2 传输与生命周期               | 7    | 7    |
 | 批 3 口径                         | 7    | 7    |
 | 批 4 诊断力                       | 9    | 9    |
-| 服务端与门禁最小集                | 6    | 2    |
+| 服务端与门禁最小集                | 6    | 3    |
 | 批 5 对外能力                     | 11   | 1    |
 | 批 6 小程序                       | 10   | 0    |
 
-合计 81 条，完成 57 条。C-26 做于批 3 第 2 组，记在批 1；C-27 / C-28 / C-29 做于批 4 第 1 组、C-30 做于批 4 第 2 组、C-31 做于批 4 第 3 组，都记在批 1；E-03 与 D-09 同组做，记在批 5。批 4 至此全部完成。
+合计 81 条，完成 58 条。C-26 做于批 3 第 2 组，记在批 1；C-27 / C-28 / C-29 做于批 4 第 1 组、C-30 做于批 4 第 2 组、C-31 做于批 4 第 3 组，都记在批 1；E-03 与 D-09 同组做，记在批 5。批 4 至此全部完成。

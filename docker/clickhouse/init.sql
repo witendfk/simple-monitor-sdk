@@ -128,7 +128,7 @@ CREATE TABLE IF NOT EXISTS behavior_events
     page          String            DEFAULT '',
     viewId        String            DEFAULT '',
     device        String            DEFAULT '{}',
-    behavior_type LowCardinality(String), COMMENT 'page_view / page_dwell / expose / track / click',
+    behavior_type LowCardinality(String) COMMENT 'page_view / page_dwell / expose / track / click',
     name          LowCardinality(String) DEFAULT '' COMMENT 'track / expose 事件名',
     props         String            DEFAULT '' COMMENT 'track 属性 JSON；click 的专属字段（tagName / text / href）也打包在这里——不为新 behaviorType 加列，存量卷没有迁移',
     tags String DEFAULT '' COMMENT '全局属性快照（setTag，事件级）',

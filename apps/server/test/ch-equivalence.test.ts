@@ -2,7 +2,7 @@
  * Memory / ClickHouse 明细与聚合等价性测试（M7.5 P2 验收）。
  * CLICKHOUSE_URL 在位才跑（本地 docker；CI 无 docker 自动跳过）。
  * 同一批规范化数据分别写入两种存储，断言：
- *  - recentBehaviors 明细一致（PV 来源 UTM / track 属性 / 停留时长——P2 明细完整性）
+ *  - recentBehaviors 明细一致（PV 来源 UTM / track 属性 / 停留时长 / 全埋点点击——P2 明细完整性）
  *  - overview 计数一致
  *  - errorGroups 分组核心字段一致
  *  - performanceQuantiles 一致
@@ -55,6 +55,17 @@ function envelope(id: number, sentAt: number): TransportEnvelope {
           activeMs: 42_000,
           startTime: sentAt - 42_000,
           endTime: sentAt,
+        },
+      },
+      {
+        // 全埋点点击（D-05）：专属字段在 CH 形态打包进 props 列，读出时还原
+        kind: 'behavior',
+        behavior: {
+          behaviorType: 'click',
+          selector: '#checkout-submit',
+          tagName: 'button',
+          text: '提交订单',
+          href: '/checkout#/confirm',
         },
       },
       {
@@ -130,7 +141,7 @@ describe.skipIf(!CH_URL)('Memory / CH 等价性（M7.5 P2 明细完整性验收�
     await ch.onApplicationShutdown()
   })
 
-  it('recentBehaviors 明细一致：PV 来源 / track 属性 / 停留时长全字段', async () => {
+  it('recentBehaviors 明细一致：PV 来源 / track 属性 / 停留时长 / 全埋点点击全字段', async () => {
     const memRows = await memory.recentBehaviors(KEY, 20)
     const chRows = await ch.recentBehaviors(KEY, 20)
     expect(chRows).toHaveLength(memRows.length)
@@ -155,6 +166,36 @@ describe.skipIf(!CH_URL)('Memory / CH 等价性（M7.5 P2 明细完整性验收�
     })
     const dwell = chRows.find((r) => r['behaviorType'] === 'page_dwell') as Record<string, unknown>
     expect(dwell['dwellMs']).toBe(42_000)
+    const click = chRows.find((r) => r['behaviorType'] === 'click') as Record<string, unknown>
+    expect(click).toMatchObject({
+      selector: '#checkout-submit',
+      tagName: 'button',
+      text: '提交订单',
+      href: '/checkout#/confirm',
+    })
+    expect('props' in click).toBe(false) // 打包用的列不出现在明细里
+  })
+
+  it('click 的专属字段落在既有的 props 列（不为新类型加列）', async () => {
+    const rs = await (
+      ch as unknown as {
+        client: { query: (params: Record<string, unknown>) => Promise<{ json<T>(): Promise<T> }> }
+      }
+    ).client.query({
+      query: `SELECT behavior_type, selector, props
+              FROM behavior_events
+              WHERE apikey = {apikey:String} AND behavior_type = 'click'
+              ORDER BY ts DESC LIMIT 1`,
+      query_params: { apikey: KEY },
+      format: 'JSONEachRow',
+    })
+    const [row] = await rs.json<Array<Record<string, string>>>()
+    expect(row['selector']).toBe('#checkout-submit')
+    expect(JSON.parse(row['props'])).toEqual({
+      tagName: 'button',
+      text: '提交订单',
+      href: '/checkout#/confirm',
+    })
   })
 
   it('overview 计数一致', async () => {
