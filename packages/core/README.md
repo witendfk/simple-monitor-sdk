@@ -71,6 +71,32 @@ getDefaultMonitorClient().breadcrumb.getStack()
 - `TransportData` — 类本身（多实例场景自己 `new`，一般用 `client.transport` 即可）。
 - `BatchSender` — 批量上报引擎：`FLUSH_INTERVAL_MS`（5000）/ `MAX_BATCH_EVENTS`（10）；`flushAll(): Promise<boolean>` 同组请求在途时等它结束再发剩余的，不并发也不放弃。
 - `EnvelopeCache` / `SessionManager` / `buildEnvelope` / `toErrorEvent` / `toPerfEvent` / `toPerfMetric` — 信封组装与离线缓存、会话的底层构件（自定义拼装时使用）。
+- `browserRuntime` — 缺省的浏览器运行时适配；`RuntimeAdapter` / `RuntimeRequest` / `RuntimeResponse` / `RuntimeEnvelopeStore` / `TransportOptions` 的类型从这里也能拿到（定义在 `@simple-monitor/types`）。
+
+### 运行时适配与请求选项
+
+SDK 对宿主环境的全部依赖收在一个适配后面，`init({ runtime })` 注入，只在首次 init 生效（重复 init 忽略）。不注入就是浏览器实现 `browserRuntime`：fetch keepalive / `navigator.sendBeacon` / IndexedDB / `pagehide`·`pageshow`·`visibilitychange` / `online`。小程序、Web Worker 这类没有这套全局的环境靠它接入。
+
+`RuntimeAdapter` 的成员，缺哪个用哪个的浏览器实现：
+
+- `request(url, { method, headers, body, keepalive, timeoutMs, withCredentials })` — 发一次请求，返回 `{ ok, status, getHeader }`。网络失败 / 超时用 reject 表示；拿到 HTTP 响应就用 `ok` + `status` 交回 SDK 判定（429 / 503 等 Retry-After，其余 4xx 放弃，5xx 重试）。这是唯一必填的成员。
+- `sendBeacon?(url, body): boolean` — 离场发送，返回是否已交给平台。
+- `storage?` — 离线信封存储：`save` / `drain` / `deleteById`，可选 `onDrop`（缓存淘汰 / 过期时调用，SDK 记入丢弃账本）。SDK 自带的 `EnvelopeCache` 就是这个形状。
+- `onLeaving?` / `onActive?` / `onOnline?` — 离场、恢复、网络恢复信号，各自返回取消订阅函数，`destroy()` 时逐个调用。
+
+边界：
+
+- 留在 SDK 里的策略：重试与退避、Retry-After、gzip、信封拆批、丢弃记账、重放单飞。换适配不换策略。
+- 适配出错不逃逸：抛错、reject、返回值不合约、订阅失败都在 SDK 内消化，按失败走既定的重试与离线缓存。适配挂起不返回时 SDK 到点（`timeoutMs` + 1s）按网络失败处理，一组不会永远等下去。
+- `runtime` 不是带 `request` 函数的对象时整项忽略并报错，回落浏览器实现。
+
+`transportOptions`：
+
+- `headers`：静态对象，或每个请求尝试求值一次的函数（重试时重新取——刷新令牌用）。`Content-Type` 归 SDK（按是否 gzip 决定），不可覆盖；请求头名不合法、值含换行、值不是字符串 / 数字 / 布尔的条目丢弃并告警；函数抛错或返回的不是对象，这一次只带 SDK 请求头，照常发出。
+- `withCredentials: true`：请求带凭证（fetch `credentials: 'include'`）。
+- 两条通道与离线重放的信封都带。beacon 带不了请求头：配了请求头之后（函数也算）离场发送改走带请求头的 keepalive 请求——只发一次不重试，失败落离线缓存。
+
+规格见 [SPEC §2.1](../../docs/SPEC.md)。
 
 ### 用户行为栈（`client.breadcrumb`）
 

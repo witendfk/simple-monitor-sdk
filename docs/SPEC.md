@@ -27,6 +27,8 @@
 - **预采集（loader）**：`@simple-monitor/web/loader` 的 `precollect()` 在 init 之前只挂 `error` / `unhandledrejection` 两个页面级监听，原始事件按发生时刻入队（上限 100 条，留最早的，超出的只计数）；采集层装配时封存队列并回放——走与实时采集相同的处理（静默开关、规范化、过滤、去重），时间戳取发生时刻；超限丢弃的条数以一条面包屑随错误上报。init 之后的错误只走正式通道（队列永久封存，destroy 后也不恢复）；init 校验失败不取走队列；没有 `window` 时 no-op。✅（2026-12-16）
 - `flush(timeout = 5000): Promise<boolean>`：立即发出错误/性能与行为/API 两个通道的全部缓冲，不等 5 秒定时 / 10 条阈值。`true` = 调用时刻缓冲里的事件都已处理完且没有发送失败（拿到 2xx，或被发送前钩子主动取消；缓冲为空也是 `true`）；`false` = 网络错误 / 5xx 重试耗尽（事件已进离线缓存待重放）、4xx 拒绝、信封组装失败，或超过 `timeout` 还没发完。超时只是不再等，不打断在途请求与后台重试；离线缓存里的旧信封不在这里重放；传 `0` 一直等到发完。上报后立刻调用不漏发（先等在途的 `send` 管道入队——`beforeDataReport` 允许异步）。同组请求在途时 `flush` 不并发也不放弃：等在途结束再发剩余的，在途那次的失败同样计入结果。✅
 - 全链路 `send/flush/buildEnvelope/序列化` 就地 try-catch，监控自身不允许向宿主抛异常、不允许产生 unhandled rejection。✅
+- **运行时适配（`runtime`，E-01）**：SDK 对宿主环境的全部依赖收在一个可注入的适配后面——发一次请求（`request`）、离场发送（`sendBeacon`）、离线信封存储（`storage`）、离场 / 恢复 / 网络恢复三个信号（`onLeaving` / `onActive` / `onOnline`）。`init({ runtime })` 注入，只在首次 init 生效（重复 init 忽略；`destroy` 后不能换）。不注入，或适配缺某个成员，该成员用浏览器实现（fetch keepalive / `navigator.sendBeacon` / IndexedDB / `pagehide`·`pageshow`·`visibilitychange` / `online`）；`runtime` 不是带 `request` 函数的对象时整项忽略并报错。适配只做两件事：把这一次请求发出去、把这封信封存起来——重试、退避、Retry-After、gzip、信封拆批、丢弃记账、重放单飞都在 SDK 里，换适配不换策略。`request` 以 reject 表示网络失败，以 `ok` + `status` 交回 HTTP 结果；适配挂起不返回时 SDK 到点（`timeoutMs` 再加 1 秒）按网络失败处理，一组不会永远等下去。适配的任何异常（抛错、reject、返回值不合约、信号订阅失败）都在 SDK 内消化，按失败走既定的重试与离线缓存，不逃逸成 uncaught error / unhandled rejection；`destroy()` 时逐个调用信号订阅返回的取消函数。不注入时现有传输行为逐条不变。✅（2026-12-18）
+- **请求选项（`transportOptions`，E-02）**：`headers` 是静态对象，或每次发送前求值的函数（每个请求尝试求值一次，重试时重新取——刷新令牌用）；`withCredentials: true` 时请求带凭证（fetch `credentials: 'include'`，默认不带）。两条通道与离线重放的信封都带。`Content-Type` 归 SDK（按是否 gzip 决定），不可覆盖；请求头名不合法、值含换行、值不是字符串 / 数字 / 布尔的条目丢弃并告警；函数抛错或返回的不是对象时，这一次发送只带 SDK 请求头，照常发出。**beacon 带不了请求头**：配了请求头之后（函数也算，哪怕求值结果是空的）离场发送不再走 beacon，改走带请求头的 keepalive 请求——只发一次不重试，失败落离线缓存。✅（2026-12-18）
 - SSR 安全：无 `window` 环境 init 只绑配置不装载采集器。✅
 
 ### 2.2 采集语义
@@ -204,7 +206,7 @@ zod schema 为单一事实来源，TS 类型由 zod 推导；SDK 发送端（生
 
 `POST /report/batch` ✅
 
-- 请求体 `auth.apiKey` 为上报身份；`/report/batch` 不要求 `x-api-key` 请求头（sendBeacon 无法附加自定义头）。普通请求使用 `Content-Type: application/json`，sendBeacon 使用 `text/plain`；gzip 请求使用 `Content-Type: application/gzip`，服务端据此解压。
+- 请求体 `auth.apiKey` 为上报身份；`/report/batch` 不要求 `x-api-key` 请求头（sendBeacon 无法附加自定义头）。普通请求使用 `Content-Type: application/json`，sendBeacon 使用 `text/plain`；gzip 请求使用 `Content-Type: application/gzip`，服务端据此解压。接入方经 `transportOptions.headers` 配的请求头随普通请求与离线重放发出；配了之后离场发送不走 sendBeacon（§2.1）。
 - 处理链：body 解析 → zod 校验（protocol schema）→ 信封 apikey 鉴权 → 按信封限流 → 入队 → `204`（只确认入队，不确认落库）。
 - 错误响应：400 校验失败（整包拒绝）｜403 未注册 apikey｜413 超 body 上限｜429 限流（带 `Retry-After`）。
 - 幂等：当前没有正确的服务端事件级幂等；SDK errorId 用于客户端流量去重，fingerprint 用于错误分组。Memory 存储现按 `apikey+errorId` 永久去重，会误删跨会话及 SDK 允许的合法重复错误，不能作为重试幂等。M7.5 P4 须先定义稳定的事件 ID 与去重窗口，再实现重放去重。

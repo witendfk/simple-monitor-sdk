@@ -17,6 +17,8 @@ import type {
   DeviceInfo,
   IBreadcrumb,
   ReportDataType,
+  RuntimeAdapter,
+  TransportOptions,
 } from '@simple-monitor/types'
 import { isReportDataType, isPerformanceData } from '@simple-monitor/types'
 import type { SampleRates, TransportEnvelope } from '@simple-monitor/protocol'
@@ -41,6 +43,7 @@ import { SessionManager } from './session'
 import { DropLedger, type DropReason } from './drops'
 import type { ClientOptions } from './options'
 import { bindChannelLifecycle } from './lifecycle'
+import { browserRuntime } from './runtime'
 
 // 获取全局对象
 const _global = getGlobal<any>()
@@ -60,6 +63,10 @@ export interface TransportDeps {
   getExtra?: () => Record<string, Record<string, unknown>>
   /** consent 是否已授予（requireConsent=false 恒真，S1） */
   isConsentGranted: () => boolean
+  /** 运行时适配取值器（E-01）：client 首次 init 才定下来，所以是惰性取值；不传用浏览器实现 */
+  getRuntime?: () => RuntimeAdapter
+  /** 请求选项取值器（E-02）：自定义请求头 / withCredentials；不传视为没有 */
+  getTransportOptions?: () => TransportOptions | undefined
 }
 
 /**
@@ -88,6 +95,7 @@ export class TransportData implements ITransportData {
   private readonly getTags: TransportDeps['getTags']
   private readonly getExtra: TransportDeps['getExtra']
   private readonly isConsentGranted: TransportDeps['isConsentGranted']
+  private readonly getRuntime: TransportDeps['getRuntime']
   /** 设备信息快照（采集端 setup 时写入，信封组装取用） */
   deviceInfo?: DeviceInfo
   private readonly sender: BatchSender
@@ -104,6 +112,7 @@ export class TransportData implements ITransportData {
   private readonly drops = new DropLedger()
 
   constructor(deps: TransportDeps) {
+    this.getRuntime = deps.getRuntime
     this.breadcrumb = deps.breadcrumb
     this.options = deps.options
     this.session = deps.session
@@ -122,6 +131,8 @@ export class TransportData implements ITransportData {
     this.errorDsn = ''
     this.trackDsn = ''
     this.sender = new BatchSender({
+      getRuntime: deps.getRuntime,
+      getTransportOptions: deps.getTransportOptions,
       buildEnvelope: (payloads) => this.buildEnvelopeFor(payloads),
       // 通道内的丢弃（缓冲溢出 / 服务端拒收 / 序列化失败…）按事件类别上账（H-02）
       classify: (data) => (isPerformanceData(data) ? 'perf' : 'error'),
@@ -462,25 +473,35 @@ export class TransportData implements ITransportData {
   }
 
   /**
-   * 生命周期绑定：pagehide/hidden → sender.markLeaving（立即 beacon）；
-   * pageshow/visible → sender.markActive（复位，修复旧版粘滞 bug）。
+   * 生命周期绑定（信号来自运行时适配，E-01；浏览器实现是 pagehide/hidden 与 pageshow/visible）：
+   * 离场 → sender.markLeaving（立即排空缓冲）；恢复 → sender.markActive（复位，修复旧版粘滞 bug）。
    * 首次绑定时触发离线缓存重放（fire-and-forget）。
    */
   bindLifecycle(): void {
     if (this.lifecycleBound) return
     this.lifecycleBound = true
-    try {
-      this.detachLifecycle = bindChannelLifecycle(
-        () => this.sender.markLeaving(),
-        () => this.sender.markActive()
-      )
-    } catch (error) {
-      logger.error('bindLifecycle error:', error)
-    }
+    this.detachLifecycle = bindChannelLifecycle(
+      this.getRuntime?.() ?? browserRuntime,
+      () => this.sender.markLeaving(),
+      () => this.sender.markActive()
+    )
     if (!this.replayed) {
       this.replayed = true
       void this.sender.replay()
     }
+  }
+
+  /**
+   * 换运行时适配（client 首次 init 注入时调用）：发送器（联网信号、离线存储）跟着换；
+   * 已经绑过的离场 / 恢复信号摘掉重订。离线重放只在首次绑定触发，这里不重放。
+   */
+  useRuntime(): void {
+    this.sender.useRuntime()
+    if (!this.lifecycleBound) return
+    this.detachLifecycle?.()
+    this.detachLifecycle = null
+    this.lifecycleBound = false
+    this.bindLifecycle()
   }
 
   /**

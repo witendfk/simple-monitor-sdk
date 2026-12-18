@@ -46,7 +46,7 @@ types / shared（契约） → utils（AOP replaceOld、微任务队列、mask �
           loader 子路径只转出 browser 的预采集，不拉 SDK 主体）
 ```
 
-- **core 是组合根**：`MonitorClient` 类 + 显式依赖注入（transport/storage 皆可替换），`init()` 为创建默认全局实例的语法糖。
+- **core 是组合根**：`MonitorClient` 类 + 显式依赖注入；对宿主环境的依赖（发请求 / 离场发送 / 离线存储 / 离场·恢复·联网信号）收在运行时适配 `RuntimeAdapter` 后面，经 `init({ runtime })` 注入、只在首次 init 生效，缺的成员回落浏览器实现（`core/src/runtime.ts` 的 `browserRuntime`）。重试 / 退避 / Retry-After / gzip / 拆批 / 丢弃记账这些策略留在 `BatchSender`，不随适配走。`init()` 为创建默认全局实例的语法糖。
 - **ADR-3 统一拦截层**：原生 API 包装只发生在 browser 包；web-performance 订阅事件总线拿数据（独立使用时保留自有 proxy 兜底）。init 之前的错误也由 browser 接：零依赖的预采集入口（`browser/precollect`，业务经 `@simple-monitor/web/loader` 调用）只挂 error / unhandledrejection 入队，装配采集器时封存队列、按发生时刻回放进同一条链。
 - **多实例语义**：同一时刻一页一 client（页面级 instrumentation 每页只装一次，事件在发生时交给当前绑定的实例），模块级状态全部进实例。`destroy()` 后可同页重新 init：browser 采集器换绑新实例、web-performance 引擎销毁重建（`lib/lifecycle.ts` 登记的监听 / 定时器 / observer 随实例释放）。
 

@@ -6,14 +6,14 @@
 >
 > **2026-12-15 范围决定**：看板砍掉，只做 SDK 并按最佳实践做满。SDK 工作以 [SDK-BEST-PRACTICE.md](./SDK-BEST-PRACTICE.md) 为准（差距清单，每条带验收用例与测试脚手架）。本文 §3.1 的 P5、Phase C/D 与 §5 M8–M10 的看板部分不再执行；ADR-5、PRD §6、ARCHITECTURE §5 仍把看板写成既定范围，改 ADR 是单独的决定。
 >
-> **2026-12-17 增补**：小程序（ADR-10）与对外能力补齐立项，执行同在 [SDK-BEST-PRACTICE.md](./SDK-BEST-PRACTICE.md)（§5.5、§5.6）；§5 的 M11 / M12 以清单为准。
+> **2026-12-17 增补**：小程序（ADR-10）与对外能力补齐立项，执行同在 [SDK-BEST-PRACTICE.md](./SDK-BEST-PRACTICE.md)（§5.5、§5.6）；§5 的 M11 / M12 以清单为准。截至 2026-12-18 清单完成 60 / 81：批 1–4 全部完成，批 5 完成 E-01 / E-02 / E-03（传输适配 `runtime` 与请求选项 `transportOptions` 是 2026-12-18 落地的，批 6 小程序依赖 E-01）。
 
 ## 1. 当前状态快照
 
 | 维度         | 状态                                                                                                                                                                                                                                                                                                                                         |
 | ------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | 里程碑       | M0-M7 基础能力已落地；§3.3 收口（6/7）；M7.5 P1/P2/P3 完成（P3 含浏览器验收盘）；P5a/b/c 完成（性能 tabs+排行/概览密度/SourceMap 页/面包屑人话化）；**S1 手动能力完成待提交**；进行中**演示剧场**（Phase A 载体重构 → B 核心补强 → C 生产形态 → D 叙事）                                                                                     |
-| 测试         | 792 passed / 10 skipped（2026-12-17，本机 Node 20；conformance 另 1 条）；CI 执行 typecheck×3 / lint / build / size / test + conformance + node14-smoke                                                                                                                                                                                      |
+| 测试         | 841 passed / 11 skipped（2026-12-18，本机 Node 20；conformance 另 1 条）；CI 执行 typecheck×3 / lint / build / size / test + conformance + node14-smoke                                                                                                                                                                                      |
 | 需求基线     | [PRD](../PRD.md) v1.0.0；Web 核心产品为当前交付线，AI 与小程序不阻塞首发                                                                                                                                                                                                                                                                     |
 | 开放 P0      | SDK 侧 0 条（fetch 丢请求头、脱敏绕过、性能重复上报、门面丢 score 已于 2026-12-15 修复；fetch 采样的克隆体被回收时取消业务原响应 C-24 于 2026-12-15 发现并修复，影响面是 Node 自带 fetch + window 的环境）+ 服务端最小集 2 条，清单见 [SDK-BEST-PRACTICE](./SDK-BEST-PRACTICE.md)（2026-12-15 全仓评审；权限分离与隐私旁路已闭合的结论不变） |
 | npm 发布     | 搁置（注册被反滥用拦截，找他人账号；流程就绪见 PUBLISH.md）                                                                                                                                                                                                                                                                                  |
@@ -107,7 +107,7 @@
 ### 4.3 遗留验证与工程项
 
 - [x] `pnpm size` 接入 CI 构建后步骤，超限阻断（M7 遗留，2026-12-15 关闭）：门禁重建——限值从脚本里写死的「2026-09-30 基线 ×1.2、只降不增」改为 `scripts/size-budget.json`（限值 = 记录时实测 + 余量，余量取 2% 与 64 B 的大者，只吸收度量误差）；补量 `web` 的 react/vue 子路径入口；`pnpm size --update` 一条命令重写限值表。规则改为「可以上调，但只能改这个文件，改动进 diff、提交说明里写原因」——旧规则的实际结果是预算没法随功能更新，门禁也没接进 CI。用例在 `test/scripts/sizeCheck.test.ts`
-- [x] `pnpm lint:ci` warning 基线与上限双降：167 → 166（2026-10-10 beacon 拆批批次净消 1 条，`--max-warnings` 同步下调 166）→ 161（2026-12-16，批 2 第 2 组：`batchSender` 内部五处内联的载荷类型收敛成一个命名别名，净消 3 条；上限同步下调 161。ci.yml 里写死数字的注释改为指向 package.json）→ 146（2026-12-16，批 2 第 2 组 L-07：`web-performance` 的 `proxyHandler.ts` 按「调用时取当前实例回调」重写，顺带去掉全部 `any`，净消 15 条；上限同步下调 146）
+- [x] `pnpm lint:ci` warning 基线与上限双降：167 → 166（2026-10-10 beacon 拆批批次净消 1 条，`--max-warnings` 同步下调 166）→ 161（2026-12-16，批 2 第 2 组：`batchSender` 内部五处内联的载荷类型收敛成一个命名别名，净消 3 条；上限同步下调 161。ci.yml 里写死数字的注释改为指向 package.json）→ 146（2026-12-16，批 2 第 2 组 L-07：`web-performance` 的 `proxyHandler.ts` 按「调用时取当前实例回调」重写，顺带去掉全部 `any`，净消 15 条；上限同步下调 146）→ 145（2026-12-18，批 5 第 1 组：`batchSender` 里取 `navigator.sendBeacon` 的那处 `any` 随运行时适配的收拢进了 `browserRuntime`，净消 1 条；上限同步下调 145）
 - [x] 发包兼容性口径（2026-10-13）：**Node ≥14（protocol/types/utils）**，engines 不声明（业界主流通用包通行做法，避免 engine-strict 误伤），口径写进 PUBLISH.md「兼容性口径」节；CI 新增 `node14-smoke` job（node:14 容器 require 三包产物 + maskDeep/信封校验断言）作为验证背书。依据审计：全部 10 包 tsup target ES2020，无版本敏感 API（core 的新 API 均有特性检测降级）。仓库文档不提商用厂商名
 - [ ] k6 压测：接入层吞吐已实测（2026-10-13，生产构建）——2k 信封/s（=4k events/s）p95 4.8ms 达标；3k/s 起单进程事件循环饱和（p95 145ms→5k/s 190ms，零丢失）。**达标路径**：限流 INCR + XADD pipeline 化、consumer 独立进程/副本部署、zod 校验预算 profile；验收口径 5k events/s p95<50ms 待上述优化后复测（脚本 `apps/server/k6/report.js`）
 - [ ] 真实 IndexedDB 断网→恢复 e2e（M2 遗留）

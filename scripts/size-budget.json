@@ -1,9 +1,9 @@
 {
-  "updatedAt": "2026-12-17",
+  "updatedAt": "2026-12-18",
   "limits": {
     "browser": 9936,
     "browser/precollect": 576,
-    "core": 30608,
+    "core": 33872,
     "protocol": 4864,
     "react": 944,
     "shared": 224,

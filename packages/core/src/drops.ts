@@ -7,19 +7,10 @@
  * 接收端看到的数据变少，却无从知道少了多少、少在哪一环。
  */
 import { LIMITS, type DropEntry } from '@simple-monitor/protocol'
+import type { DropReason } from '@simple-monitor/types'
 
-/** 丢弃原因（已知值；wire 上是开放 string，新增取值不需要升协议版本） */
-export type DropReason =
-  | 'dedup'
-  | 'sample'
-  | 'filter'
-  | 'consent'
-  | 'budget'
-  | 'queue_overflow'
-  | 'cache_overflow'
-  | 'offline_expired'
-  | 'rejected'
-  | 'serialize'
+// 丢弃原因的已知取值定义在类型包（离线存储的替换实现报缓存丢弃时要用）；这里转出，调用方不用改导入
+export type { DropReason }
 
 const OVERFLOW_KEY = 'other:other'
 

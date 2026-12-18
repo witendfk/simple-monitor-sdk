@@ -6,12 +6,20 @@
  *
  * 生命周期：
  *  - init(options)：校验必填项 → 绑定配置 → 绑定离场监听。返回 false 表示校验失败未启动。
+ *    宿主环境依赖（发请求 / 离场发送 / 离线存储 / 生命周期信号）经 options.runtime 注入（E-01），
+ *    只在首次 init 生效，不注入是浏览器实现。
  *  - flush(timeout)：立即发出两个通道的缓冲，返回是否都被服务端确认。
  *  - destroy()：停止上报（disabled）+ 清空总线/面包屑/开关 + 摘掉离场监听。已销毁的实例不能
  *    重新 init；同页重来是 instrumentation 层（browser）换绑新实例，见 browser 的 destroy()。
  */
 
-import type { InitOptions, MonitorUser, ReportDataType, LogTypes } from '@simple-monitor/types'
+import type {
+  InitOptions,
+  MonitorUser,
+  ReportDataType,
+  LogTypes,
+  RuntimeAdapter,
+} from '@simple-monitor/types'
 import { HandlerRegistry } from './subscribe'
 import { SilentFlags } from './flags'
 import { Breadcrumb } from './breadcrumb'
@@ -19,6 +27,7 @@ import { Options } from './options'
 import { TransportData } from './transportData'
 import { BehaviorTracker, sanitizeTrackPayload } from './behavior'
 import { SessionManager } from './session'
+import { browserRuntime, normalizeRuntime } from './runtime'
 import {
   addBreadcrumbToClient,
   captureExceptionToClient,
@@ -66,6 +75,8 @@ export class MonitorClient {
   private extra: Record<string, Record<string, unknown>> = {}
   /** consent 授予状态（S1）：requireConsent=true 时未授予前行为/性能/API 域静默 */
   private consentGranted = false
+  /** 运行时适配（E-01）：首次 init 定下来，之前与不注入时都是浏览器实现 */
+  private runtime: RuntimeAdapter = browserRuntime
 
   constructor() {
     this.transport = new TransportData({
@@ -77,11 +88,15 @@ export class MonitorClient {
       getTags: () => this.tags,
       getExtra: () => this.extra,
       isConsentGranted: () => !this.options.requireConsent || this.consentGranted,
+      getRuntime: () => this.runtime,
+      getTransportOptions: () => this.options.transportOptions,
     })
     this.behavior = new BehaviorTracker({
       isConsentGranted: () => !this.options.requireConsent || this.consentGranted,
       isDisabled: () => this.options.disabled,
       getDsn: () => this.transport.trackDsn,
+      getRuntime: () => this.runtime,
+      getTransportOptions: () => this.options.transportOptions,
       // 与错误/性能信封共用同一个基座（H-07）：trackerId 钩子、page 清洗、SDK 版本、用户身份
       // 只有一处口径，两条通道不会再各自漂
       getContext: () => this.transport.envelopeBase(),
@@ -118,6 +133,13 @@ export class MonitorClient {
     logger.bindOptions(options.debug)
     this.transport.bindOptions(options)
     this.options.bindOptions(options)
+    // 运行时适配只在首次 init 定（重复 init 上面已经挡住）：两条通道换到它上面，
+    // 联网信号与离线存储跟着换；缺省适配订阅的监听在换的时候摘掉
+    if (options.runtime) {
+      this.runtime = normalizeRuntime(options.runtime)
+      this.transport.useRuntime()
+      this.behavior.useRuntime()
+    }
     this.transport.bindLifecycle()
     this.initialized = true
     return true

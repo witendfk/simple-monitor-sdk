@@ -84,10 +84,10 @@
 - **`NaN` 上了 wire 就是 `null`**：数值字段写出前只收有限数（`Number.isFinite`）。接收端 schema 用 `.min(0).max(1)` 一类的范围约束，`null` 会被拒收，整包连坐。
 - **读线上形态的信封**：`test/core/helpers/wire.ts`（`stubFetch()` 加 `sentEnvelopes()`；顺带关掉 `CompressionStream`，否则 body 是 gzip 不是字符串）。**内存版 IndexedDB**：`test/core/helpers/fakeIdb.ts`（`installFakeIdb()`），结果走微任务异步交付，假时钟下照常推进。
 - **`BatchSender` 的缓冲要靠在途请求「卡住」才会涨到上限**：同组请求在途期间事件照样入队。验 `queue_overflow` 时让 fetch 桩挂起（返回一个手动 resolve 的 Promise），再入队到 100 条以上。
-- **量体积增长的来源不要动工作区的源码**：要看注释占多少，只读现有产物（`packages/<pkg>/dist/index.mjs`，体积门禁量的就是它，不是 `index.js`）去掉注释再压；要按段比对旧版，用 `git worktree` 或 `git show` 导出到仓库外单独构建。worktree 里装依赖用 `pnpm install --frozen-lockfile --offline --ignore-scripts --filter <包>...`，走本地存储，秒级完成；量完 `git worktree remove`。
+- **量体积增长的来源不要动工作区的源码**：要看注释占多少，只读现有产物（`packages/<pkg>/dist/index.mjs`，体积门禁量的就是它，不是 `index.js`）去掉注释再压；要按段比对旧版，用 `git worktree` 或 `git show` 导出到仓库外单独构建。worktree 里装依赖用 `pnpm install --frozen-lockfile --offline --ignore-scripts --filter <包>...`，走本地存储，秒级完成；量完 `git worktree remove`。「去掉注释再压」只能看个大概，不能拿来给增长归因：打包时文件头注释和行内 `//` 注释不保留，只有挂在声明上的 JSDoc 进产物（批 5 第 1 组用这个办法估出「注释约占增长的三分之一」，对新旧产物逐行 diff 后是注释 28 行、代码 279 行）。要归因就对仓库外构建的旧产物与当前产物做逐行 diff，按注释 / 空行 / 代码数行。
 - **用真实错误做端到端用例时，栈帧位置要和原始文本对照，不要预设地址的形态**：vitest 下帧地址是不带协议的绝对路径（`at /Users/…/x.test.ts:12:9`），和浏览器里的 `https://` 不同。对照的办法是从 `err.stack` 文本里取出那一帧的 `url:line:column`（正则写在用例里，不依赖被测的解析器）。批 4 第 1 组就是这样抓到 C-29 的。
 - **断言「没带这个字段」用 `'key' in obj`**（比 `toBeUndefined()` 严）：值为 `undefined` 的键 `in` 也是 `true`。于是实现侧要真的不留键——对象字面量里写 `...(x ? { x } : {})`，不要写 `x: maybeUndefined`。
-- **`lint:ci` 的警告预算是 146 条，现值刚好用满**：新代码和用例里每个 `any` 都会让门禁红。用例里喂脏数据用 `as never` 或 `as unknown as T`；回调参数写显式类型（测试文件不过类型检查，隐式 `any` 不会被 typecheck 拦，但会被 lint 计数）。
+- **`lint:ci` 的警告预算是 145 条，现值刚好用满**：新代码和用例里每个 `any` 都会让门禁红。用例里喂脏数据用 `as never` 或 `as unknown as T`；回调参数写显式类型（测试文件不过类型检查，隐式 `any` 不会被 typecheck 拦，但会被 lint 计数）。净消了警告就把 `--max-warnings` 同步下调（146 → 145 是批 5 第 1 组，`batchSender` 取 `navigator.sendBeacon` 的那处 `any` 随运行时适配的收拢消失）。
 - **按 `LIMITS.xxx` 写期望值钉不住限值本身**：常量从 8 改成 9，用例跟着变绿（批 4 第 2 组变异核对里两条就是这样存活的）。限值是 SPEC §3.3 的落地数字——每加一个限值，另写一条把它钉到具体数字上（`expect(LIMITS.maxContextEntries).toBe(8)`，放在 `test/protocol/schema.test.ts`）。
 - **落库的哈希 / 指纹算法要配已知答案用例**：`fingerprintHash` 原有的用例只比较「同输入同输出」。批 4 第 2 组改它旁边的代码时把 FNV 质数敲错了一位，全量 604 条全绿——指纹是错误分组的主键，参数漂了会悄悄重排全部历史分组。已知答案用独立的实现算（FNV-1a 32 的标准常量），不引用被测函数；现在钉在 `apps/server/test/normalize.test.ts`。
 - **两层结构的兜底要逐层造数据**：`context.extra` 是 `{ 名字: {…} }`。服务端第一版只对整个对象做了限值，里面每个命名上下文原样通过——用例的超限数据要造在里层。
@@ -98,7 +98,8 @@
 - **事件总线对同 type 同 id 的重复订阅是拒绝，不是替换**：`registry.subscribe` 返回 `false`，第二个订阅方静默丢掉。一个模块在同一个事件上有多个关心点时，订阅一次、内部转发。
 - **视图切换在微任务里完成**：门面 / 编排用例里两次导航之间要 `await` 微任务（真实页面里隔着任务边界）；要验「同一个任务里」的行为就同步连着调。
 - **改了 LCP / CLS / INP 的采集器，conformance 必须跑**：`pnpm test:conformance` 是与官方库同页双跑的偏差断言；fake entry 测不出「和真实浏览器的条目对不对得上」。
-- **变异核对里的「存活」先分等价变异和用例缺口**：批 4 第 3 组 3 条存活——2 条等价（`catch` 里多余的返回；只调换两次同步计算的先后，上报顺序不变），1 条是用例区分不出来（`firstVisited` 的效果被别的闭锁挡住，只有「pageshow 之前切走」才看得出）。等价的去掉多余代码，缺口的补用例。
+- **变异核对里的「存活」先分等价变异和用例缺口**：批 4 第 3 组 3 条存活——2 条等价（`catch` 里多余的返回；只调换两次同步计算的先后，上报顺序不变），1 条是用例区分不出来（`firstVisited` 的效果被别的闭锁挡住，只有「pageshow 之前切走」才看得出）。等价的去掉多余代码，缺口的补用例。驱动脚本要把「跑用例」包在 `try/finally` 里还原源码，参数先校验再动源码：批 5 第 1 组的驱动因为一条模式漏了参数，在改坏之后、还原之前崩了，工作区里留下一处变异——当时工作区里全是没提交的工作，不能 `git checkout` 还原，只能手工改回。每轮变异核对跑完，确认源码已还原（重跑 typecheck，或看 `git diff --stat`）。
+- **断言「没有 unhandled rejection」时，替身不能用 `vi.fn`**：`vi.fn` 返回的 rejected promise 不触发 `unhandledRejection`（vitest 的 mock 自己挂了处理），这样的断言永远是绿的。替身用返回 `Promise.reject` 的普通函数，并在触发之前就挂 `process.on('unhandledRejection', spy)`。批 5 第 1 组「存储写入失败不消化 reject」那条变异就是这样在用例全绿的情况下存活的，详见 §4.2。
 - **事件监听器里的异常要用 window 的 `error` 事件断言**：`dispatchEvent` 不会把监听器里抛出的异常交回调用方，`expect(() => el.click()).not.toThrow()` 对「监听器向宿主页面抛了异常」永远是绿的。挂一个 `window.addEventListener('error', spy)`，断言它没被调用（jsdom 把监听器与 MutationObserver 回调里的异常都上报到这里）。批 4 第 4 组的两条「读不了的宿主 DOM」用例第一版就是这样空过的，变异核对时才看出来。
 - **MutationObserver 的回调是微任务**：`await vi.advanceTimersByTimeAsync(0)` 排空。IntersectionObserver 在 jsdom 里没有，桩成「只记下被观察的元素、由用例决定何时报告相交」。要断言监听范围与 `destroy()` 之后的断开，spy `MutationObserver.prototype` 的 `observe` / `disconnect`。范例 `test/browser/exposeDynamic.test.ts`。
 - **web-performance 的产物必须零运行时依赖**：对工作区包只能有 `import type`。oracle 一致性用例是拿一个静态服务器只托管这一个 dist、在页面里当原生 ES 模块加载的——多出一条运行时 import（裸模块名）它就加载失败、一直等到超时。批 4 第 4 组想把选择器抽到 utils 时踩到，改成了引擎与 browser 各留一份、用测试锁一致（`test/browser/selector.test.ts`：同一张期望表跑两份，再比对去注释后的源码）。
@@ -231,6 +232,15 @@ describe('P2 传输行为', () => {
   })
 })
 ```
+
+注入运行时适配 / 请求选项的用例（范例 `test/core/runtimeAdapter.test.ts`、`test/core/transportOptions.test.ts`，2026-12-18）踩过的坑：
+
+- **`vi.fn` 返回的 rejected promise 不触发 `unhandledRejection`**：拿 `vi.fn().mockRejectedValue(...)` 当会失败的存储或适配，「没有 unhandled rejection」的断言是空的（变异核对时「存储写入失败不消化」那条因此存活，而对应用例是绿的）。要断言这个，替身用返回 `Promise.reject` 的普通函数，并且在触发之前就挂好 `process.on('unhandledRejection', spy)`。不挂自己的监听时，vitest 自己会对真正的 unhandled rejection 判红（退出码 1）；挂了之后就只剩自己的断言。
+- **`captureMessage` 走异步管道**：调用之后事件要过几个微任务才进缓冲。派发 `pagehide` / `visibilitychange` 这类离场事件之前先等事件入缓冲（`vi.waitFor(() => expect(client.transport.bufferedCount).toBe(1))`），否则缓冲是空的，什么都不会发。直接 `sender.add()` 的用例没有这个问题。
+- **去重状态是会话级的模块状态**，手动日志的去重键把数字段归一成 `{n}`：同一文件里 `adapter-429` 与 `adapter-403` 是同一个键，第二条被当成重复错误丢掉——而且这条用例单跑是绿的，只有跟在前一条后面跑才红。用例的 `beforeEach` 里 `clearDedup()`。
+- **启动时的重放握着单飞锁**：模拟联网（或再次重放）之前先等一轮事件循环，否则这次重放被单飞锁挡掉。
+- jsdom 没有 `navigator.sendBeacon`：`Object.defineProperty(navigator, 'sendBeacon', { value: spy, configurable: true })`。适配的 `sendBeacon` 与它必须是两个 spy，别把同一个既当适配的实现又当浏览器的桩。
+- 适配挂起：`request` 返回永不 settle 的 Promise，假定时器推进 15 秒 + 1 秒宽限后看下一次尝试。
 
 ### 4.3 P3 客户端端到端
 
@@ -868,14 +878,18 @@ describe('P7 协议契约', () => {
 
 业界成熟的浏览器监控 SDK 的公开 API 面里有、这里没有的能力（2026-12-17 对照源码核过；「对行」是读码确认没有，「待确认」是结构上成立、触发条件没有实证）。按工程依赖排：E-01 / E-02 是传输层，小程序（§5.6）与 Web Worker（E-09）都依赖它。哪些补、哪些不补按五条不变量判定，不做的及理由在 §2。
 
-- [ ] **E-01 可注入的传输适配**（对行）
+- [x] **E-01 可注入的传输适配**（对行）
   - 位置：`packages/core/src/batchSender.ts`（直接调全局 `fetch`、`navigator.sendBeacon`、`CompressionStream`）、`packages/core/src/idbCache.ts`（直接用 `indexedDB`）、`packages/core/src/lifecycle.ts`（直接监听 `window`）；`MonitorClient` 没有注入口。ARCHITECTURE §2.1 写的「transport/storage 皆可替换」目前只在 `BatchSender` 的构造参数里成立，业务侧到不了。
   - 修复：定义运行时适配接口（发请求、离场发送、存储、离场 / 恢复信号），`init` 可注入；缺省是现在的浏览器实现。
   - 验收（P2）：注入一个记录调用的适配，信封经它发出、不再调全局 `fetch`；不注入时现有传输用例全部不变；注入的适配抛错不逃逸。
-- [ ] **E-02 自定义请求头与请求选项**（对行）
+  - 定下来的形态：适配 `RuntimeAdapter` 定义在类型包（`packages/types/src/runtime.ts`，`InitOptions` 要引用它）。`request(url, { method, headers, body, keepalive, timeoutMs, withCredentials }) → { ok, status, getHeader }` 是唯一必填的成员；`sendBeacon` / `storage` / `onLeaving` / `onActive` / `onOnline` 缺哪个用哪个的浏览器实现（`packages/core/src/runtime.ts` 的 `browserRuntime`，就是此前散在 `batchSender.ts` 与 `lifecycle.ts` 里的全局调用）。注入口只有 `init({ runtime })` 一个，首次 init 生效。与清单草图的出入：① 请求合约停在「一次请求」这一层，重试不交给适配——适配只负责把这一次发出去、把这一封存起来，重试 / 退避 / Retry-After / gzip / 拆批 / 丢弃记账 / 重放单飞都留在 `BatchSender`；② SDK 自己给每次请求设停等上限（`timeoutMs` 加 1 秒宽限），适配挂起不返回时按网络失败处理，照常重试、落缓存；③ `DropReason` 从 core 挪到类型包（注入的存储报缓存淘汰 / 过期要用它），core 原处转出，调用方不用改导入；④ 两条通道在构造时就用缺省适配绑好信号（直接构造 `BatchSender` / `BehaviorTracker` 的既有用例因此一条没改），init 注入适配时换绑——换绑先摘掉缺省适配的订阅，否则同一份存储会被新老两个联网信号各重放一遍。
+  - 结果（2026-12-18）：验收全绿。用例 `test/core/runtimeAdapter.test.ts`（28 条）；现有传输用例一条没改、全量全绿。与 E-02 合计变异核对 65 条，杀死 64，等价存活 1（重试耗尽落库时不消化存储的 reject：拒绝会被上一层 flush 的 catch 接住，对外结果一样）。其中 6 条第一轮存活，都是用例缺口，补齐后才被杀死：缺省实现自己读 Retry-After、给请求设超时中断（走注入适配的用例测不到缺省实现）、重放大信封不带 keepalive、存储写入失败的 reject（用例原本没有牙，见 §4.2）；另两条属于 E-02，记在下面。
+- [x] **E-02 自定义请求头与请求选项**（对行）
   - 位置：`packages/core/src/batchSender.ts`（请求头只有 `Content-Type`）；信封级钩子 `configReportUrl` 只能改地址。
   - 修复：`transportOptions`——静态请求头、每次发送前求值的请求头函数、`withCredentials`。
   - 验收（P3）：配置 `headers: { 'x-tenant': 'a' }` 后 fetch 桩收到该请求头；函数形态每次发送时求值；beacon 通道带不了请求头，文档写明。
+  - 定下来的形态：`transportOptions: { headers?: 对象 | () => 对象, withCredentials?: boolean }`，绑定时校验（不是对象、`headers` 既不是对象也不是函数——整项忽略并各告警一次），静态请求头绑定时清洗一次，函数形态每个请求尝试求值一次（重试时重新取，刷新令牌用），结果当场清洗。`Content-Type` 归 SDK 不可覆盖；请求头名不合法、值含换行、值不是字符串 / 数字 / 布尔的条目丢弃并告警（发送时刻的告警只报一次）；函数抛错或返回的不是对象，这一次只带 SDK 请求头、照常发出。两条通道与离线重放都带。与清单草图的出入：「beacon 带不了请求头」没有停在文档写明——配了请求头之后离场发送改走带请求头的 keepalive 请求（只发一次不重试，失败落离线缓存）。理由：不带请求头的 beacon 到了要鉴权的网关只会被拒，那时数据是整段丢掉的，比离场请求偶尔发不出去更糟。请求头是函数时哪怕求值结果是空对象也不走 beacon（事先不知道结果）。
+  - 结果（2026-12-18）：验收全绿。用例 `test/core/transportOptions.test.ts`（21 条）。变异核对与 E-01 合计，见上；第一轮存活的 2 条是函数返回的请求头不清洗、数组当请求头对象。
 - [x] **E-03 全局附加上下文 `setContext`**（对行；与 D-09 同组做，协议改的是同一处）
   - 位置：`packages/core/src/client.ts`（只有 `setUser` / `setTag`）。
   - 修复：`setContext(name, obj)` / `clearContext()`，随信封 `context.extra` 上报（值级脱敏、体积上限；字段名先写进 SPEC）。
@@ -997,6 +1011,7 @@ ADR-10 两步走：`packages/wx` 原生微信包打底，`packages/uniapp` 适�
   - 第十次显式上调（批 4 第 2 组）：core 28272 → 30144（实测 29546 B）、protocol 4400 → 4704（实测 4597 B）超限；browser 8496 → 8528（实测 8346 B）、web 1472 → 1504（实测 1434 B）门禁是绿的，但余量 150 / 38 B 低于规则余量 167 / 64 B，一并按 `computeLimit` 重定。归因同样在仓库外用 `git worktree` 构建 HEAD 版本对比。压缩注释后的最终增长：core +1830（代码 +1168、注释 +662），protocol +286（代码 +66、注释 +220）。**这次的大头是注释**，与第九次相反：第一版 core +1945 / protocol +449 里注释占 777 / 383——schema 与 limits 的字段说明、core 新模块的多行文档注释；把与 SPEC 重复的解释删掉后省了 278 B。代码部分核过去注释后的产物 diff：新增的就是事件级上下文的快照与限值、手动面包屑、`setContext`、基座脱敏；track props 的归一挪进了共用模块（净增约 100 行）。另量了一项：本组 7 条中文告警文案在产物里是 `\uXXXX` 转义，占约 225 B（core 增量的 12%）——保留，与既有的用户可见提示（`setTag` / `track`）是同一种写法，为省一百多字节改文案风格不值当。browser / web 的 +21 / +28 B 是三个新转出。
   - 第十一次显式上调（批 4 第 3 组）：protocol 4704 → 4800（实测 4699 B）、web 1504 → 1696（实测 1632 B）、web-performance 10576 → 13072（实测 12803 B）超限；core 30144 → 30304（实测 29703 B）门禁是绿的，但余量 441 B 低于规则余量 594 B，一并按 `computeLimit` 重定。归因同样在仓库外用 `git worktree` 构建 HEAD 版本逐包对比。压缩注释后的最终增长：web-performance +2440（代码 +2118、注释 +322），protocol +102（代码 +29、注释 +73），web +198（代码 +185、注释 +13）。protocol 与 web 的第一版是 +213 / +350，注释占 182 / 164——字段说明与门面转换函数的多行文档注释进了产物，把与 SPEC 重复的解释删掉后省了 111 / 152 B。web-performance 的大头是代码：LoAF 的累加器与采集器、归因选择器、四个指标的归因与视图收尾、上报器的待交接队列、路由的转发；去注释后的产物 1238 → 1517 行（净增 279 行），新增的标识符全是本组的（`selectorOf` / `lcpAttribution`、`createLongFrameAccumulator` / `toSample` / `initLongFrame`、`inFlight`、`setViewId` / `readViewId` / `relayRoute` / `switching`、`collectViewEnds` / `runIsolated`，以及各采集器重整出来的 `feed` / `snapshot` / `finalize`），没有重复代码或多余依赖混入。
   - 第十二次显式上调（批 4 第 4 组）：browser 8528 → 9936（实测 9740 B）、protocol 4800 → 4864（实测 4768 B）超限；core 30304 → 30608（实测 30005 B）门禁是绿的，但余量 299 B 低于规则余量 600 B，一并按 `computeLimit` 重定；web-performance 13072 → 13056（实测 12787 B）随最终产物回调。归因同样在仓库外用 `git worktree` 构建 HEAD 版本逐包对比。最终增长：browser +1394（代码 +1377、注释 +17）——点击采集（黑名单判定、文本与链接目标的取法）和 MutationObserver 的登记约 +1000，选择器在 browser 里的那份拷贝约 +390；core +302（代码 +214、注释 +88：分组与选项绑定）；protocol 第一版 +287 里注释占 263，把与 SPEC 重复的字段说明压掉后是 +69（代码 +23、注释 +46）。去注释后的产物 diff 核过，browser 与 core 的新增全是本组的代码，没有重复代码或多余依赖混入。utils 中途接过选择器（+396），发现它让引擎的产物多出一条运行时 import 后改了回去，最终与 HEAD 持平（实测 8057 B，限值没动）。
+  - 第十三次显式上调（批 5 第 1 组）：core 30608 → 33872（实测 33197 B）超限，按 `computeLimit` 计算；其余 13 个入口限值不变、余量都够。归因同样在仓库外用 `git worktree` 构建 HEAD 版本，新旧 `dist/index.mjs` 逐行对比：净增 309 行，其中代码 279 行、注释 28 行、空行 2 行——九成是代码（运行时适配层与各成员的回落、每次请求的停等上限、离场改走带请求头的请求、请求头的校验与清洗）。中间用「粗略剥注释再压缩」的办法估过一次「注释约占增长的三分之一」，是错的：打包时文件头注释与行内注释不保留，只有挂在声明上的 JSDoc 进产物，新代码带进产物的注释只有 28 行。增长对应 E-01 / E-02 的能力本身，没有可瘦的依赖或死代码，故上调。
   - 待看的死代码（L-07 核对时发现，未动，归上面的瘦身后续）：`packages/utils/src/interceptor.ts` 的 `replaceTrackable` / `restoreMethod` / `isMethodReplaced` 全仓没有调用方；`packages/utils/README.md` 还写着 `setFlag` / `getFlag`，这两个函数已经不存在。
   - 未做（独立决定，会改变全部包的度量基准）：产物剥离注释。量纲是「用户下载的字节」，注释不该计入；怎么剥（构建期压空白 / 后处理 / 是否顺带压缩标识符）有取舍，产物的可读性会受影响。做的话 12 个入口的限值要整体重定，单独成一个提交。
 - [ ] **S-06 LICENSE 文件缺失**（对行）
@@ -1012,7 +1027,7 @@ ADR-10 两步走：`packages/wx` 原生微信包打底，`packages/uniapp` 适�
 | 批 3 口径                         | 7    | 7    |
 | 批 4 诊断力                       | 9    | 9    |
 | 服务端与门禁最小集                | 6    | 3    |
-| 批 5 对外能力                     | 11   | 1    |
+| 批 5 对外能力                     | 11   | 3    |
 | 批 6 小程序                       | 10   | 0    |
 
-合计 81 条，完成 58 条。C-26 做于批 3 第 2 组，记在批 1；C-27 / C-28 / C-29 做于批 4 第 1 组、C-30 做于批 4 第 2 组、C-31 做于批 4 第 3 组，都记在批 1；E-03 与 D-09 同组做，记在批 5。批 4 至此全部完成。
+合计 81 条，完成 60 条。C-26 做于批 3 第 2 组，记在批 1；C-27 / C-28 / C-29 做于批 4 第 1 组、C-30 做于批 4 第 2 组、C-31 做于批 4 第 3 组，都记在批 1；E-03 与 D-09 同组做，E-01 / E-02 是批 5 第 1 组（2026-12-18），都记在批 5。批 4 至此全部完成，批 5 完成 3 / 11。

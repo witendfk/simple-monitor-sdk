@@ -1,4 +1,5 @@
 import { BreadcrumbPushData, IBreadcrumb } from './breadcrumb'
+import type { RuntimeAdapter, TransportOptions } from './runtime'
 import type { TransportEnvelope } from '@simple-monitor/protocol'
 import { TransportDataType } from './transportData'
 type CANCEL = null | undefined | boolean
@@ -66,6 +67,14 @@ export interface InitOptions
     click?: boolean
     clickIgnoreSelectors?: string[]
   }
+  /**
+   * 运行时适配（E-01）：SDK 对宿主环境的全部依赖（发请求 / 离场发送 / 离线存储 / 生命周期信号）。
+   * 只在首次 init 生效；不传或缺少的成员用浏览器实现。小程序、Web Worker 等环境的注入口，
+   * 形状见 RuntimeAdapter
+   */
+  runtime?: RuntimeAdapter
+  /** 上报请求的请求选项（E-02）：自定义请求头（静态或每次发送前求值）与 withCredentials，见 TransportOptions */
+  transportOptions?: TransportOptions
 }
 
 /** 业务用户身份（setUser；随信封 context.user 上报，S1） */

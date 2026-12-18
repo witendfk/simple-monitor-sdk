@@ -16,7 +16,9 @@
 import type { ApiPayload, BehaviorPayload } from '@simple-monitor/protocol'
 import { LIMITS } from '@simple-monitor/protocol'
 import { logger } from '@simple-monitor/utils'
+import type { RuntimeAdapter, TransportOptions } from '@simple-monitor/types'
 import { BatchSender } from './batchSender'
+import { browserRuntime } from './runtime'
 import { bindChannelLifecycle } from './lifecycle'
 import { buildBehaviorEnvelope, type BehaviorEnvelopeContext } from './behaviorEnvelope'
 import { isSessionSampled } from './sampling'
@@ -42,6 +44,10 @@ export interface BehaviorTrackerDeps {
   readonly getTags?: () => Record<string, string>
   /** 丢弃记账（H-02）：记到 client 的账本上，随下一个组装的信封上报 */
   readonly recordDrop: (kind: string, reason: DropReason, count?: number) => void
+  /** 运行时适配取值器（E-01）：client 首次 init 才定下来，所以是惰性取值；不传用浏览器实现 */
+  readonly getRuntime?: () => RuntimeAdapter
+  /** 请求选项取值器（E-02）：自定义请求头 / withCredentials；不传视为没有 */
+  readonly getTransportOptions?: () => TransportOptions | undefined
 }
 
 /** props 入缓冲前的归一：规则见 structuredData.snapshotRecord（与手动上报的事件级上下文共用一套） */
@@ -73,6 +79,8 @@ export class BehaviorTracker {
 
   constructor(private readonly deps: BehaviorTrackerDeps) {
     this.sender = new BatchSender({
+      getRuntime: deps.getRuntime,
+      getTransportOptions: deps.getTransportOptions,
       // 行为信封：auth/session/context 齐备，无用户脏数据；失败按 BatchSender 常规退避
       buildEnvelope: (payloads) => {
         const envelope = buildBehaviorEnvelope(
@@ -88,10 +96,25 @@ export class BehaviorTracker {
     // 离场生命周期（与 transportData 主通道同语义，§3.3 P1）：hidden/pagehide →
     // 立即 beacon 排空缓冲（此前无绑定，缓冲事件在关页时随 5s 定时器一起丢失）；
     // visible/pageshow → 恢复缓冲。destroy 时摘除。
+    this.bindLifecycle()
+  }
+
+  /** 按当前运行时适配订阅离场 / 恢复信号（摘除函数记在 detachLifecycle） */
+  private bindLifecycle(): void {
     this.detachLifecycle = bindChannelLifecycle(
+      this.deps.getRuntime?.() ?? browserRuntime,
       () => this.sender.markLeaving(),
       () => this.sender.markActive()
     )
+  }
+
+  /** 换运行时适配（client 首次 init 注入时调用）：发送器跟着换，离场 / 恢复信号摘掉重订 */
+  useRuntime(): void {
+    if (this.destroyed) return
+    this.sender.useRuntime()
+    this.detachLifecycle?.()
+    this.detachLifecycle = null
+    this.bindLifecycle()
   }
 
   /** 入队一条 behavior 事件（disabled / consent 门控 + 按域采样 + 防风暴 + LIMITS 对齐） */

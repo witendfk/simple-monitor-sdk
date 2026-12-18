@@ -36,11 +36,20 @@ export { createErrorId, clearDedup, getRealPath, getRealPageOrigin, hashCode } f
 export { isDefaultIgnored, DEFAULT_IGNORE_ERRORS, DEFAULT_IGNORE_URLS } from './defaultIgnores'
 
 // ---- M2 可靠性引擎 ----
-export { BatchSender, FLUSH_INTERVAL_MS, MAX_BATCH_EVENTS } from './batchSender'
+export { BatchSender, FLUSH_INTERVAL_MS, MAX_BATCH_EVENTS, type EnvelopeStore } from './batchSender'
 export { EnvelopeCache } from './idbCache'
 export type { CachedEnvelope } from './idbCache'
 export { SessionManager } from './session'
 export { toErrorEvent, toPerfEvent, toPerfMetric, buildEnvelope } from './envelope'
+// 运行时适配与请求选项（E-01 / E-02）：缺省的浏览器实现；适配的形状定义在 types 包，这里转出方便自建
+export { browserRuntime } from './runtime'
+export type {
+  RuntimeAdapter,
+  RuntimeRequest,
+  RuntimeResponse,
+  RuntimeEnvelopeStore,
+  TransportOptions,
+} from '@simple-monitor/types'
 
 // ---- 全局与日志 ----
 export { getDefaultMonitorClient, resetDefaultMonitorClient, silentConsoleScope } from './global'

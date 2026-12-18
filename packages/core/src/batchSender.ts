@@ -17,11 +17,24 @@
  *  - 缓冲上限：单 dsn 组超过 MAX_BATCH_EVENTS 强制 flush，防止异常风暴下内存膨胀
  *  - 丢弃上账（H-02，docs/SPEC.md §3.1）：通道内的丢弃（缓冲溢出 / 钩子取消 / 服务端拒收 / 序列化失败）
  *    经 onDrop 按事件类别记账，随下一个组装的信封上报；离线缓存里的丢弃由先建立的 sender 认领
+ *
+ * 宿主依赖经运行时适配（E-01，./runtime.ts）：发请求、离场发送、离线存储、联网信号都从适配取，
+ * 缺省是浏览器实现。策略（下面的状态机、重试、拆批、记账）全在本类，换适配不换策略；
+ * 适配的任何异常在这里消化，按失败走既定的重试与离线缓存。
  */
 import { LIMITS, type TransportEnvelope } from '@simple-monitor/protocol'
 import { logger } from '@simple-monitor/utils'
+import type {
+  RuntimeAdapter,
+  RuntimeEnvelopeStore,
+  RuntimeRequest,
+  RuntimeResponse,
+  TransportOptions,
+} from '@simple-monitor/types'
 import { EnvelopeCache, type CachedEnvelope } from './idbCache'
 import type { DropReason } from './drops'
+import { browserRuntime } from './runtime'
+import { hasCustomHeaders, resolveTransportHeaders } from './transportHeaders'
 
 /** 批量参数（总纲 §七 M2：5s 或 10 条触发 flush） */
 export const FLUSH_INTERVAL_MS = 5000
@@ -39,6 +52,14 @@ const GZIP_MIN_BYTES = 1024
 const KEEPALIVE_MAX_BYTES = 60_000
 /** beacon 单次上限（浏览器约 64KB，超限自动拆批——ADR-8 增补 7） */
 const BEACON_MAX_BYTES = 64 * 1024
+/** 请求停等上限之上的宽限：适配自己按 timeoutMs 中断（浏览器实现）在先，它不守约时才轮到 SDK 停等 */
+const REQUEST_TIMEOUT_GRACE_MS = 1_000
+
+/**
+ * 发送器对离线缓存的全部依赖。SDK 自带的 IndexedDB 实现 EnvelopeCache 满足它；
+ * 运行时适配注入的存储（RuntimeEnvelopeStore）是同一个形状。
+ */
+export type EnvelopeStore = RuntimeEnvelopeStore
 
 /** 缓冲中的一条载荷：目的地址 + 已就绪的事件数据（对 BatchSender 不透明，只负责按组投递） */
 type Payload = { dsn: string; data: any }
@@ -65,8 +86,15 @@ export interface BatchSenderDeps {
   classify?: (data: Payload['data']) => string
   /** 丢弃回调（H-02）：缓冲溢出 / 钩子取消 / 服务端拒收 / 序列化失败，以及认领到的离线缓存丢弃 */
   onDrop?: (kind: string, reason: DropReason, count: number) => void
-  /** 离线缓存（可注入替身；缺省是页面级共享的 IndexedDB 实现，node/SSR 自动 no-op） */
-  cache?: EnvelopeCache
+  /** 运行时适配取值器（E-01）：client 首次 init 才定下来，所以是惰性取值；缺省浏览器实现 */
+  getRuntime?: () => RuntimeAdapter
+  /** 请求选项取值器（E-02）：自定义请求头 / withCredentials；请求头函数在每个请求尝试里求值 */
+  getTransportOptions?: () => TransportOptions | undefined
+  /**
+   * 离线缓存（可注入替身）：优先级高于运行时适配的 storage；都没有时取页面级共享的 IndexedDB 实现
+   * （node/SSR 自动 no-op）
+   */
+  cache?: EnvelopeStore
 }
 
 /**
@@ -83,7 +111,7 @@ function getDefaultCache(): EnvelopeCache {
  * 重放单飞锁（按缓存实例）：online 事件会被每个 sender 各听一次，重放进行中再来事件也不叠加——
  * drain() 是「取全部」不认领，并发重放会把同一条缓存发多遍。
  */
-const replayInFlight = new WeakMap<EnvelopeCache, Promise<void>>()
+const replayInFlight = new WeakMap<EnvelopeStore, Promise<void>>()
 
 export class BatchSender {
   private state: ChannelState = 'active'
@@ -92,20 +120,63 @@ export class BatchSender {
   private timer: ReturnType<typeof setTimeout> | null = null
   /** 进行中的 flush（按组）：防并发重复发送同一组；后来的 flush 等它结束再发期间新入队的 */
   private inFlight = new Map<string, Promise<boolean>>()
-  private readonly cache: EnvelopeCache
+  /** 离线缓存；换运行时适配时会跟着换（useRuntime） */
+  private cache: EnvelopeStore
   /** destroy 后不再有任何发送行为：入队、重试、重放、离场全部停 */
   private destroyed = false
+  /** 联网信号订阅的退订函数（destroy / 换适配时调用） */
+  private detachOnline: (() => void) | null = null
   /** 离线缓存里的丢弃（过期 / 淘汰）上账到本通道 */
   private readonly handleCacheDrop = (kind: string, reason: DropReason, count: number): void => {
     this.deps.onDrop?.(kind, reason, count)
   }
 
   constructor(private readonly deps: BatchSenderDeps) {
-    this.cache = deps.cache ?? getDefaultCache()
+    this.cache = this.resolveCache()
     this.claimCacheDrops()
     // 网络恢复即时重放离线缓存（ADR-8 增补 7：不等下次页面加载）；destroy 时摘除
-    if (typeof window !== 'undefined') {
-      window.addEventListener('online', this.handleOnline)
+    this.bindOnline()
+  }
+
+  /** 当前生效的运行时适配（调用时取：client 在首次 init 时才把它定下来） */
+  private runtime(): RuntimeAdapter {
+    return this.deps.getRuntime?.() ?? browserRuntime
+  }
+
+  private transportOptions(): TransportOptions | undefined {
+    return this.deps.getTransportOptions?.()
+  }
+
+  /** 注入的替身 > 适配的 storage > 页面级共享的 IndexedDB 实现 */
+  private resolveCache(): EnvelopeStore {
+    return this.deps.cache ?? this.runtime().storage ?? getDefaultCache()
+  }
+
+  /**
+   * 换运行时适配（client 首次 init 注入时调用）：联网信号与离线存储跟着换，缓冲与在途发送不动。
+   * 此前用缺省适配订阅的联网监听先摘掉，不然同一个存储会被新老两个信号各重放一遍。
+   */
+  useRuntime(): void {
+    this.bindOnline()
+    const next = this.resolveCache()
+    if (next === this.cache) return
+    this.releaseCacheDrops()
+    this.cache = next
+    this.claimCacheDrops()
+  }
+
+  /** 订阅联网信号；摘掉旧的再订，订阅抛错就地消化（适配没有这个信号时用浏览器实现的） */
+  private bindOnline(): void {
+    this.detachOnline?.()
+    this.detachOnline = null
+    const runtime = this.runtime()
+    const subscribe = runtime.onOnline ?? browserRuntime.onOnline
+    if (typeof subscribe !== 'function') return
+    try {
+      const off = subscribe.call(runtime, this.handleOnline)
+      if (typeof off === 'function') this.detachOnline = off
+    } catch (error) {
+      logger.error('runtime.onOnline 订阅失败:', error)
     }
   }
 
@@ -115,7 +186,19 @@ export class BatchSender {
    * 缓存的丢弃全部记在认领的那个实例上——总数不错，归属是近似的。
    */
   private claimCacheDrops(): void {
-    this.cache.onDrop ??= this.handleCacheDrop
+    try {
+      this.cache.onDrop ??= this.handleCacheDrop
+    } catch {
+      /* 存储对象不可写（如被冻结）：它的丢弃记不上账，发送不受影响 */
+    }
+  }
+
+  private releaseCacheDrops(): void {
+    try {
+      if (this.cache.onDrop === this.handleCacheDrop) this.cache.onDrop = undefined
+    } catch {
+      /* 同上 */
+    }
   }
 
   /** 一批载荷整批丢弃：按事件类别分别上账 */
@@ -379,21 +462,103 @@ export class BatchSender {
     return ok
   }
 
-  /** 离场单段发送：成功即止；失败仅缓存本段（已接受分段不重放，§3.3 P1）。返回 beacon 是否接收 */
+  /**
+   * 离场单段发送：成功即止；失败仅缓存本段（已接受分段不重放，§3.3 P1）。返回这一段是否已被接收。
+   * beacon 带不了请求头（E-02）：配了自定义请求头就改走带请求头的 keepalive 请求——不带请求头的 beacon
+   * 到了网关只会被拒，那时数据是整段丢掉的，比离场请求偶尔发不出去更糟。
+   */
   private sendLeavingPart(dsn: string, url: string, json: string, count: number): boolean {
+    if (hasCustomHeaders(this.transportOptions())) {
+      void this.sendLeavingViaRequest(dsn, url, json, count)
+      return true
+    }
     try {
-      const beacon = (globalThis as any)?.navigator?.sendBeacon
-      if (typeof beacon === 'function' && beacon.call(globalThis.navigator, url, json)) {
+      // 适配没有离场发送能力时用浏览器实现的（缺哪个成员补哪个）
+      const beacon = this.runtime().sendBeacon ?? browserRuntime.sendBeacon
+      if (typeof beacon === 'function' && beacon(url, json)) {
         this.deps.onSendResult?.(true, dsn, count)
         return true
       }
     } catch (error) {
       logger.error('sendBeacon error:', error)
     }
-    this.claimCacheDrops()
-    void this.cache.save(String(url), json)
+    this.cachePart(url, json)
     this.deps.onSendResult?.(false, dsn, count)
     return false
+  }
+
+  /** 离场段经请求通道（带请求头）：只发一次不重试，失败落离线缓存 */
+  private async sendLeavingViaRequest(
+    dsn: string,
+    url: string,
+    json: string,
+    count: number
+  ): Promise<void> {
+    try {
+      const res = await this.request(
+        url,
+        'application/json',
+        json,
+        json.length <= KEEPALIVE_MAX_BYTES
+      )
+      if (res.ok) {
+        this.deps.onSendResult?.(true, dsn, count)
+        return
+      }
+    } catch (error) {
+      logger.error('leaving request error:', error)
+    }
+    this.cachePart(url, json)
+    this.deps.onSendResult?.(false, dsn, count)
+  }
+
+  /** 一段落离线缓存（信封已交给离场通道但没被接收）；存储抛错 / reject 就地消化 */
+  private cachePart(url: string, json: string): void {
+    this.claimCacheDrops()
+    try {
+      void Promise.resolve(this.cache.save(String(url), json)).catch((error) => {
+        logger.error('离场段落离线缓存失败，这一段丢了:', error)
+      })
+    } catch (error) {
+      logger.error('离场段落离线缓存失败，这一段丢了:', error)
+    }
+  }
+
+  /**
+   * 经运行时适配发一次请求。自定义请求头每个尝试求值一次（重试时重新取）。
+   * 适配不守约（挂起不返回）时到点按网络失败处理——挂起的服务端或适配不能让 inFlight 永不释放
+   * （组随之无界等待）。适配的同步抛错在这里转成 reject，调用方一律按网络失败走退避。
+   */
+  private request(
+    url: string,
+    contentType: string,
+    body: string | Uint8Array,
+    keepalive: boolean
+  ): Promise<RuntimeResponse> {
+    const options = this.transportOptions()
+    let pending: Promise<RuntimeResponse>
+    try {
+      pending = Promise.resolve(
+        this.runtime().request(url, {
+          method: 'POST',
+          headers: { 'Content-Type': contentType, ...resolveTransportHeaders(options) },
+          body,
+          keepalive,
+          timeoutMs: SEND_TIMEOUT_MS,
+          withCredentials: options?.withCredentials === true,
+        } satisfies RuntimeRequest)
+      )
+    } catch (error) {
+      pending = Promise.reject(error)
+    }
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const guard = new Promise<never>((_resolve, reject) => {
+      timer = setTimeout(
+        () => reject(new Error('runtime request timeout')),
+        SEND_TIMEOUT_MS + REQUEST_TIMEOUT_GRACE_MS
+      )
+    })
+    return Promise.race([pending, guard]).finally(() => clearTimeout(timer))
   }
 
   /** 主动期发送：gzip（可用时）→ fetch keepalive → 指数退避重试 → IndexedDB 兜底 */
@@ -460,21 +625,14 @@ export class BatchSender {
       if (this.destroyed) return false
       attempt += 1
       try {
-        const res = await fetch(url as string, {
-          method: 'POST',
-          headers: { 'Content-Type': contentType },
-          body: body as BodyInit,
-          keepalive,
-          // 挂起的服务端不能让 inFlight 永不释放（组随之无界等待）——超时视同网络错误进退避
-          signal: sendTimeoutSignal(),
-        })
+        const res = await this.request(url as string, contentType, body, keepalive)
         if (res.ok) {
           this.deps.onSendResult?.(true, dsn, payloads.length)
           return true
         }
         // 429/503 限流：尊重 Retry-After；其余 4xx 直接放弃（重试无意义）
         if (res.status === 429 || res.status === 503) {
-          const ra = Number(res.headers.get('retry-after') || 0)
+          const ra = Number(res.getHeader('retry-after') || 0)
           const waitMs =
             Number.isFinite(ra) && ra > 0
               ? Math.min(ra * 1000, RETRY_AFTER_CAP_MS)
@@ -500,11 +658,20 @@ export class BatchSender {
     }
     // 重试耗尽：落库待重放。destroy 后不落——落了缓存就等于下次页面加载还会发出去
     if (this.destroyed) return false
-    // 落库可能挤掉最老的一封：先确认缓存的丢弃有人认领
-    this.claimCacheDrops()
-    await this.cache.save(String(url), json)
+    await this.saveToCache(url, json)
     this.deps.onSendResult?.(false, dsn, payloads.length)
     return false
+  }
+
+  /** 重试耗尽的一封落库；存储抛错 / reject 就地消化（落不下就是丢了，不能变成 unhandled rejection） */
+  private async saveToCache(url: string | false | void, json: string): Promise<void> {
+    // 落库可能挤掉最老的一封：先确认缓存的丢弃有人认领
+    this.claimCacheDrops()
+    try {
+      await this.cache.save(String(url), json)
+    } catch (error) {
+      logger.error('重试耗尽的信封落离线缓存失败，这一封丢了:', error)
+    }
   }
 
   /**
@@ -540,13 +707,12 @@ export class BatchSender {
       // destroy 后剩余缓存不再发送：留在缓存里，等下次页面加载
       if (this.destroyed) return
       try {
-        const res = await fetch(item.dsn, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: item.json,
-          keepalive: item.json.length <= KEEPALIVE_MAX_BYTES,
-          signal: sendTimeoutSignal(),
-        })
+        const res = await this.request(
+          item.dsn,
+          'application/json',
+          item.json,
+          item.json.length <= KEEPALIVE_MAX_BYTES
+        )
         if (res.ok) {
           try {
             await this.cache.deleteById(item.id)
@@ -576,10 +742,9 @@ export class BatchSender {
     this.destroyed = true
     this.reset()
     // 释放对缓存丢弃的认领：同页还有别的实例时，它的下次重放 / 落库会接手
-    if (this.cache.onDrop === this.handleCacheDrop) this.cache.onDrop = undefined
-    if (typeof window !== 'undefined') {
-      window.removeEventListener('online', this.handleOnline)
-    }
+    this.releaseCacheDrops()
+    this.detachOnline?.()
+    this.detachOnline = null
   }
 }
 
@@ -599,17 +764,8 @@ function utf8ByteLength(text: string): number {
   return text.length
 }
 
-/** 发送超时（挂起的服务端会让 inFlight 永不释放）；旧环境无 AbortSignal.timeout 时退化为不限时 */
+/** 单次请求的超时 ms：随 RuntimeRequest 交给适配器（浏览器实现据此中断 fetch） */
 const SEND_TIMEOUT_MS = 15_000
-function sendTimeoutSignal(): AbortSignal | undefined {
-  try {
-    return typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
-      ? AbortSignal.timeout(SEND_TIMEOUT_MS)
-      : undefined
-  } catch {
-    return undefined
-  }
-}
 
 /** CompressionStream gzip（可用且载荷足够大时）；失败降级原文 */
 async function maybeGzip(json: string): Promise<{ body: string | Uint8Array; gzip: boolean }> {

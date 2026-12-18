@@ -1,7 +1,8 @@
-import { InitOptions } from '@simple-monitor/types'
+import { InitOptions, type TransportOptions } from '@simple-monitor/types'
 import { generateUUID, logger, toStringValidateOption, validateOption } from '@simple-monitor/utils'
 // transportData 对本模块只有类型导入，这里不构成运行时循环依赖
 import { matchesPattern } from './transportData'
+import { validateTransportOptions } from './transportHeaders'
 
 /**
  * 客户端配置中心（M1 类化，ADR-1）
@@ -43,6 +44,8 @@ export class Options {
     clickIgnoreSelectors: string[]
   } = { pageView: false, dwell: false, click: false, clickIgnoreSelectors: [] }
   onRouteChange?: InitOptions['onRouteChange']
+  /** 上报请求的请求选项（E-02）：自定义请求头（静态或每次发送前求值）与 withCredentials；绑定时校验、清洗 */
+  transportOptions: TransportOptions | undefined
 
   /** 数组配置的绑定校验：元素必须是 string 或 RegExp，否则整体忽略 */
   private bindPatternArray(
@@ -130,6 +133,7 @@ export class Options {
       'includeHttpUrlTraceIdRegExp',
       '[object RegExp]'
     ) && (this.includeHttpUrlTraceIdRegExp = includeHttpUrlTraceIdRegExp)
+    this.transportOptions = validateTransportOptions(options.transportOptions)
   }
 
   /**

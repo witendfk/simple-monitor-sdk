@@ -38,4 +38,10 @@ export * from './transportData'
 // Options types
 export * from './options'
 
+// 运行时适配与请求选项（E-01 / E-02）
+export * from './runtime'
+
+// 丢弃原因
+export * from './drops'
+
 export * from './global-support'

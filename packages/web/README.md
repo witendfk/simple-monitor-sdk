@@ -55,6 +55,22 @@ SDK 不让数据无声无息地少下去。两样东西随每个信封上报，�
 - **丢弃账本**（`context.dropped`）：事件产生了但没有发出去——去重超限、被过滤、采样未命中、consent 未授予、行为预算耗尽、缓冲溢出、离线缓存淘汰或过期、服务端拒收、序列化失败——按「事件类别 × 原因」计数，挂在下一个发出去的信封上。`disabled`、`silentXxx` 这类「本来就不采」的不算。
 - **采样率**（`context.sampleRates`）：生效的 `sampleRate` / `apiSampleRate` / `trackSampleRate`，接收端据此把收到的量换算回发生的量。传 `NaN` / `Infinity` 是非法值：忽略这一项并报错，不会被当成 0。
 
+## 换宿主环境与自定义请求头
+
+两个 init 选项，规则与适配的形状见 [core README](../core/README.md)「运行时适配与请求选项」：
+
+- `runtime`：SDK 对宿主环境的依赖——发请求、离场发送、离线存储、离场 / 恢复 / 联网信号——收在一个适配后面，不传就是浏览器实现。重试、退避、gzip、丢弃记账留在 SDK，换适配不换策略；适配的任何异常不会打进你的页面。
+- `transportOptions`：`headers`（静态对象，或每次发送前求值的函数）与 `withCredentials`，两条通道与离线重放都带；`Content-Type` 归 SDK。beacon 带不了请求头，配了之后离场发送改走带请求头的 keepalive 请求。
+
+```ts
+init({
+  dsn: 'https://up.example.com/report',
+  apikey: 'your-apikey',
+  // 每次发送前取当前令牌；重试时也会重新取
+  transportOptions: { headers: () => ({ 'x-tenant': getCurrentTenant() }) },
+})
+```
+
 ## 框架适配（子路径）
 
 主入口零框架依赖，按需从子路径引入：
