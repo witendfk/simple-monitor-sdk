@@ -379,6 +379,29 @@ describe('protocol v1 加性扩展：丢弃账本 / 采样率 / 捕获机制（H
     expect(TransportEnvelopeSchema.safeParse(envelope).success).toBe(false)
   })
 
+  it('stackFrames[].inApp 解析后保留（外层与错误链都带）；只收布尔；没带时不留键（E-04）', () => {
+    const envelope = validEnvelope()
+    errorOf(envelope).stackFrames = [
+      { url: 'http://x.com/node_modules/a.js', func: 'f', line: 1, column: 2, inApp: false },
+      { url: 'http://x.com/app.js', func: 'g', line: 3, column: 4, inApp: true },
+    ]
+    errorOf(envelope).causes = [
+      {
+        message: 'inner',
+        stackFrames: [{ url: 'http://x.com/c.js', func: 'h', line: 1, column: 1, inApp: true }],
+      },
+    ]
+    const parsed = errorOf(TransportEnvelopeSchema.parse(envelope))
+    expect(parsed.stackFrames.map((f) => f.inApp)).toEqual([false, true])
+    expect(parsed.causes?.[0].stackFrames?.[0].inApp).toBe(true)
+
+    // 开放的是带不带，不是类型
+    errorOf(envelope).stackFrames[0].inApp = 'true' as unknown as boolean
+    expect(TransportEnvelopeSchema.safeParse(envelope).success).toBe(false)
+    delete errorOf(envelope).stackFrames[0].inApp
+    expect('inApp' in errorOf(TransportEnvelopeSchema.parse(envelope)).stackFrames[0]).toBe(false)
+  })
+
   it('error.causes 解析后保留；超过 LIMITS.maxErrorCauses 层 / 缺 message 拒收（D-01）', () => {
     expect(LIMITS.maxErrorCauses).toBe(5)
     const envelope = validEnvelope()

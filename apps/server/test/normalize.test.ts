@@ -84,6 +84,85 @@ describe('fingerprintHash / computeFingerprint', () => {
     } as unknown as FingerprintInput)
     expect(custom('a', 'pay-failed')).not.toBe(plain)
   })
+
+  it('定位帧取第一个业务帧（E-04）：库里抛出的错误按调用它的业务位置归组', () => {
+    const mk = (frames: Array<{ url: string; inApp?: boolean }>) => ({
+      type: 'JAVASCRIPT_ERROR',
+      message: 'Request failed with status code 500',
+      stackFrames: frames.map((f) => ({ ...f, func: 'f', line: 10, column: 1 })),
+    })
+    const lib = { url: '/node_modules/axios/lib/core/Axios.js', inApp: false }
+    // 两个错误的非业务帧完全相同、第一个业务帧不同：分开分组
+    const pay = computeFingerprint(
+      mk([lib, { url: '/src/pay.js', inApp: true }]) as unknown as FingerprintInput
+    )
+    const refund = computeFingerprint(
+      mk([lib, { url: '/src/refund.js', inApp: true }]) as unknown as FingerprintInput
+    )
+    expect(pay).not.toBe(refund)
+    // 非业务帧怎么变都不影响分组：定位帧是业务帧
+    const otherLib = { url: '/node_modules/other/lib.js', inApp: false }
+    const payAgain = computeFingerprint(
+      mk([otherLib, { url: '/src/pay.js', inApp: true }]) as unknown as FingerprintInput
+    )
+    expect(payAgain).toBe(pay)
+  })
+
+  it('定位帧的回落：帧都没带标记（旧版 SDK）或都不是业务代码时取首帧', () => {
+    const mk = (frames: Array<{ url: string; inApp?: boolean }>) => ({
+      type: 'JAVASCRIPT_ERROR',
+      message: 'm',
+      stackFrames: frames.map((f) => ({ ...f, func: 'f', line: 10, column: 1 })),
+    })
+    const at = (url: string): string => fingerprintHash(`JAVASCRIPT_ERROR|m|${url}:10:1`)
+    // 旧版 SDK：首帧照旧
+    expect(
+      computeFingerprint(
+        mk([{ url: '/lib.js' }, { url: '/app.js' }]) as unknown as FingerprintInput
+      )
+    ).toBe(at('/lib.js'))
+    // 整条栈都不是业务代码：仍取首帧，分组有稳定的落点
+    expect(
+      computeFingerprint(
+        mk([
+          { url: '/lib.js', inApp: false },
+          { url: '/app.js', inApp: false },
+        ]) as unknown as FingerprintInput
+      )
+    ).toBe(at('/lib.js'))
+    // 没带标记的帧排在业务帧后面时，业务帧优先
+    expect(
+      computeFingerprint(
+        mk([{ url: '/lib.js' }, { url: '/app.js', inApp: true }]) as unknown as FingerprintInput
+      )
+    ).toBe(at('/app.js'))
+    // 没带标记的帧排在非业务帧后面时，取没带标记的那一帧（而不是首帧）
+    expect(
+      computeFingerprint(
+        mk([{ url: '/lib.js', inApp: false }, { url: '/app.js' }]) as unknown as FingerprintInput
+      )
+    ).toBe(at('/app.js'))
+  })
+
+  it('归一化后帧上的 inApp 保留（外层与错误链），落库与查询拿得到', () => {
+    const envelope = envelopeFixture()
+    const [event] = envelope.events
+    if (event.kind !== 'error') throw new Error('夹具的第一个事件应是 error')
+    event.error.stackFrames = [
+      { url: 'http://x.com/node_modules/lib.js', func: 'a', line: 1, column: 1, inApp: false },
+      { url: 'http://x.com/app.js', func: 'b', line: 2, column: 2, inApp: true },
+    ]
+    event.error.causes = [
+      {
+        message: 'inner',
+        stackFrames: [{ url: 'http://x.com/c.js', func: 'c', line: 1, column: 1, inApp: true }],
+      },
+    ]
+    const { events } = normalizeEnvelope(envelope)
+    const errorEvent = events.find((e) => e.kind === 'error')!
+    expect(errorEvent.error?.stackFrames.map((f) => f.inApp)).toEqual([false, true])
+    expect(errorEvent.error?.causes?.[0].stackFrames[0].inApp).toBe(true)
+  })
 })
 
 describe('normalizeEnvelope', () => {

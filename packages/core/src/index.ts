@@ -34,6 +34,8 @@ export type { TransportDeps } from './transportData'
 // ---- 纯函数工具 ----
 export { createErrorId, clearDedup, getRealPath, getRealPageOrigin, hashCode } from './errorId'
 export { isDefaultIgnored, DEFAULT_IGNORE_ERRORS, DEFAULT_IGNORE_URLS } from './defaultIgnores'
+// 帧的业务代码标记（E-04）：定位帧——去重键与服务端指纹同一口径；规则的校验与判定是内部实现，不导出
+export { locateFrame, type FrameRules } from './frames'
 
 // ---- M2 可靠性引擎 ----
 export { BatchSender, FLUSH_INTERVAL_MS, MAX_BATCH_EVENTS, type EnvelopeStore } from './batchSender'
@@ -72,7 +74,7 @@ export {
   type CaptureHint,
   type ManualBreadcrumb,
 } from './external'
-export { matchesPattern } from './transportData'
+export { matchesPattern } from './matchPattern'
 
 // ============ 默认 client 便捷入口（单例语义收敛到这里，调用时取实例） ============
 

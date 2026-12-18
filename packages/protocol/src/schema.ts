@@ -22,6 +22,8 @@ export const StackFrameSchema = z.object({
   func: z.string().nullish(),
   line: z.number().int().nullish(),
   column: z.number().int().nullish(),
+  /** 这一帧是不是业务代码（E-04）；SDK 上报前判定，旧版 SDK 的信封不带——接收端按首帧处理 */
+  inApp: z.boolean().optional(),
 })
 
 /** HTTP 请求上下文（FETCH_ERROR / 后续 trace 关联用） */

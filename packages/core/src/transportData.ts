@@ -34,8 +34,10 @@ import {
   isEmpty,
 } from '@simple-monitor/utils'
 import { createErrorId } from './errorId'
+import { applyFrameRules } from './frames'
 import { isManualCapture } from './manualCapture'
 import { isDefaultIgnored } from './defaultIgnores'
+import { matchesPattern } from './matchPattern'
 import { SDK_VERSION, SDK_NAME } from '@simple-monitor/shared'
 import { toErrorEvent, toPerfEvent, buildEnvelope, type EnvelopeContext } from './envelope'
 import { BatchSender } from './batchSender'
@@ -349,6 +351,8 @@ export class TransportData implements ITransportData {
   async beforePost(data: FinalReportType): Promise<TransportDataType | false> {
     // 如果是错误数据，生成 errorId（性能数据不去重，跳过）
     if (!isPerformanceData(data) && isReportDataType(data) && this.apikey) {
+      // 帧的 inApp 标记要先于去重：去重键按第一个业务帧定位（E-04）
+      applyFrameRules(data, this.options.frameRules)
       const errorId = createErrorId(data, this.apikey, this.options.maxDuplicateCount)
       if (errorId === null) {
         // 重复错误超过阈值，不上报
@@ -643,18 +647,3 @@ export class TransportData implements ITransportData {
 
 // SessionManager 由 client 装配时创建；此处导出类型引用方便测试
 export { SessionManager }
-
-/**
- * 单值匹配：字符串子串或正则。正则用完后复位 lastIndex——
- * 用户传入 /g 标志正则时 test() 会推进状态，跨事件共享会漏匹配（P2 挂账既有条目）。
- */
-export function matchesPattern(value: string, pattern: string | RegExp): boolean {
-  if (typeof pattern === 'string') return value.includes(pattern)
-  const prev = pattern.lastIndex
-  pattern.lastIndex = 0
-  try {
-    return pattern.test(value)
-  } finally {
-    pattern.lastIndex = prev
-  }
-}

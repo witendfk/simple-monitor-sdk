@@ -70,7 +70,7 @@ CLS session-window、INP interactionId 聚合 + P98（≤50 取最大 / >50 取 
 | --------------------- | ------------------------------------------------------------------------------------------------------------------------- |
 | `report/`             | POST /report/batch：raw body（beacon text/plain 兼容）+ gunzip 中间件 + zod 校验 + apikey 鉴权 + 限流 + 入队              |
 | `queue/`              | producer（XADD MAXLEN）/ consumer（XREADGROUP → ingest → XACK；死信）；Memory/Redis 双实现                                |
-| `ingest/`             | schema 校验、字段投影、二次脱敏（mask + URL 剥 query，脱敏先于指纹）、截断、kind 归一化和服务端 fingerprint（FNV，含首帧位置）；stack 总量截断待补 |
+| `ingest/`             | schema 校验、字段投影、二次脱敏（mask + URL 剥 query，脱敏先于指纹）、截断、kind 归一化和服务端 fingerprint（FNV，含定位帧位置——第一个业务帧 `inApp`，与 SDK 去重键同一口径；旧版 SDK 的信封取首帧）；stack 总量截断待补 |
 | `storage/`            | **DIP 三接口双实现**：IEventQueue（Memory/RedisStream）、IEventStorage（Memory/ClickHouse）、IRateLimiter（Memory/Redis） |
 | `query/`              | /api/overview、/api/errors、/api/errors/:fp（symbolicatedStack）、/api/performance、/api/behaviors                        |
 | `alert/`              | 规则引擎（error_spike / perf_threshold）+ 冷却 + webhook（SSRF 双道防护：BlockList + DNS 复核 + 重定向逐跳）              |

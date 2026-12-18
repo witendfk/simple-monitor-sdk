@@ -105,6 +105,9 @@
 - **web-performance 的产物必须零运行时依赖**：对工作区包只能有 `import type`。oracle 一致性用例是拿一个静态服务器只托管这一个 dist、在页面里当原生 ES 模块加载的——多出一条运行时 import（裸模块名）它就加载失败、一直等到超时。批 4 第 4 组想把选择器抽到 utils 时踩到，改成了引擎与 browser 各留一份、用测试锁一致（`test/browser/selector.test.ts`：同一张期望表跑两份，再比对去注释后的源码）。
 - **服务端的 typecheck 包含测试文件**：SDK 各包的 `tsconfig` 把测试排除在外，`apps/server` 没有。批 4 第 4 组的用例把行映射的返回值（`dwell_ms` 是数值）直接传给只收 `Record<string, string>` 的读出函数，`pnpm test`（vitest 不做类型检查）全绿，到 `pnpm --filter @simple-monitor/server typecheck` 才红。ClickHouse 以 JSONEachRow 查回时每一列都是字符串，往返用例要按这个形态喂数据。
 - **改了服务端存储（或它的行映射）就要连真实 ClickHouse 跑一次等价性用例**：`apps/server/test/ch-equivalence.test.ts` 要设 `CLICKHOUSE_URL` 才跑，CI 里跳过；不连库的纯函数用例证明不了「在真库上读得回来」。本机跑法：`docker compose -p <独立项目名> up -d` 起一个全新卷（独立项目名是为了不碰已有的容器和数据卷；端口被占时用 override 文件改宿主端口），然后 `CLICKHOUSE_URL=http://localhost:8123 CLICKHOUSE_USERNAME=default CLICKHOUSE_PASSWORD=monitor pnpm exec vitest run apps/server/test/ch-equivalence.test.ts`，跑完 `docker compose -p <独立项目名> down -v`。**汇报里还有「没验证」的时候，不要把它留成遗留项再推送**——先补上，或者把它摆出来让用户决定。
+- **带 `g` 标志的正则，要造「拿进来时 lastIndex 不为 0」的数据才测得出状态泄漏**：这类函数用完会把 lastIndex 恢复成调用前的值，调用前是 0 时「先归零再 test」与「直接 test」没有区别（等价变异）；两个命中帧中间夹一个不命中的帧，那次不命中也会把 lastIndex 归零、盖住泄漏。用例先自己 `test()` 一次把 lastIndex 顶上去，再把这个正则交给 SDK，并断言用完后 lastIndex 没被改动（批 5 第 2 组）。
+- **SDK 与服务端同一口径的小函数各写一份、配同一组输入**：服务端不能依赖 core，定位帧的取法（`locateFrame`）两端各有一份。「已标记 / 没标记 / 非业务帧混在一起」的输入只有表驱动用例造得出来，端到端造不出来（SDK 一次性把所有帧都判定完），而回落分支的区别恰恰只在混合输入上。
+- **用例全绿、变异全杀，也看不出「平行写了一份已有的实现」**：批 5 第 2 组在 `frames.ts` 里重写了一份模式数组校验和一份带 `g` 标志保护的匹配函数，两样包里都已有（`Options.bindPatternArray`、`matchesPattern`），是体积门禁超限后做逐行归因才看出来的。写校验、匹配、脱敏这类通用小函数之前先在包里搜一遍；出现第三个使用者时，把共用的小函数挪到叶子模块再引（别再造出运行时循环依赖），没有外部使用者的内部函数不进包的导出。
 
 ### 4.1 P1 纯函数（表驱动）
 
@@ -897,10 +900,13 @@ describe('P7 协议契约', () => {
   - 定下来的形态：`context.extra` 是 `{ [name]: {…} }`，两类信封共用基座所以都带；`obj` 是调用时刻的 JSON 快照（与事件级 `extra` 同上限：键数 ≤32、序列化 ≤2048 字符）。命名上下文最多 8 个，超出拒绝新项并告警，替换已有的名字不受限——个数上限卡的是内存和每个信封多带的体积，不该惩罚更新。`setContext(name, null)` 删掉一个；`clearContext()` 清空全部，不动 `user` 与 `tags`（登出时配合 `setUser(null)`）。上下文属于 client 实例。字段名先写进 SPEC §3.1 / §3.3；用改动前的 schema 实测过：新字段被剥掉、信封通过。
   - 服务端：`context.extra` 逐个名字过兜底（键数 / 体积 / 二次脱敏）后留在归一化结果里。第一版只兜了外层对象，里面每个命名上下文没受限，用例抓到后改的。
   - 结果（2026-12-17）：验收全绿。用例 `test/core/setContext.test.ts`（22 条：E-03 18 条、C-30 4 条）、协议 1 条（schema 保留 + 限值钉在 SPEC 的数字上）、服务端 2 条。本组（与 D-09 合计）变异核对 61 条全部被杀死：快照规则 9、手动入口 11、`setContext` 9、信封基座 3、事件出口 6、行为信封 1、track props 2、限值常量 3、协议 schema 4、服务端 13。其中 2 条（限值常量 8 → 9、20 → 25）第一轮存活：用例按 `LIMITS.xxx` 写期望值，常量一改期望跟着改——补了一条把五个限值钉到 SPEC 数字的用例后才被杀死。
-- [ ] **E-04 帧的业务代码标记与帧改写**（对行）
+- [x] **E-04 帧的业务代码标记与帧改写**（对行）
   - 位置：`packages/core/src/envelope.ts`（`toStackFrames`）；服务端 `computeFingerprint` 取首帧，不看它是不是业务代码。
   - 修复：`stackFrames[].inApp`（按 `inAppInclude` / `inAppExclude` 判定，缺省排除 `node_modules`、浏览器扩展、SDK 自身）；`rewriteFrames` 入参（按规则改写帧 URL，配合 SourceMap 匹配）。
   - 验收（P1 + P7）：`node_modules` 里的一帧 `inApp: false`、业务帧 `true`；自定义规则覆盖缺省；改写规则命中后帧 URL 是改写后的值；schema 解析后保留。服务端指纹改取第一个 `inApp` 帧，放进 §6 跟进。
+  - 定下来的形态：`stackFrames[].inApp` 是可选布尔（协议加性字段；字段先写进 SPEC §3.2，并用改动前的 schema 实测过——外层帧与错误链的帧都带 `inApp` 的信封整包通过、字段被剥掉，记在 §3.5）。判定不在组装信封时做，而在上报前、去重之前（`TransportData.beforePost`）：先按 `rewriteFrames` 改写地址，再依次看 `inAppExclude`（false）、`inAppInclude`（true），都没命中用缺省表——`node_modules/`、浏览器扩展协议（与默认噪声忽略表同一组）、SDK 自身的包名 `@simple-monitor/` 为 false，其余 true；没有 URL 的帧 false。错误链每一层的帧同样判定。与清单草图的出入：① 「SDK 自身」按包名 `@simple-monitor/` 认，不按 `simple-monitor` 认——仓库目录名里带这几个字的业务代码（比如本仓库的目录）会被误判；② 去重键不只服务端改，SDK 的 errorId 也改按定位帧（第一个业务帧）——两层本来就该是同一口径，而且修复前库里抛出的错误在 SDK 侧有同样的问题：首帧都在同一个库位置，同一句报错共用一份去重预算，后面的错误到不了服务端；③ 服务端指纹没有放进 §6，本组一起改了（`apps/server/src/ingest/normalize.ts` 的 `locateFrame`，与 SDK 各写一份）。定位帧的回落两层一致：没有 true 的帧取第一个没带标记的帧（旧版 SDK 的信封），也没有时取首帧。带 `inApp` 的信封第一次出现时，库里抛出的错误会从原来的分群里分出来，是一次性的（SPEC §3.4）。已判定的帧不再判定（重复上报时改写不叠加）；被 `beforeDataReport` 钩子换成新数据的错误没经过判定，帧上不带 `inApp`，服务端按首帧算。
+  - 结果（2026-12-18）：验收全绿。用例 `test/core/frameRules.test.ts`（27 条）、协议 1 条、服务端 3 条（`apps/server/test/normalize.test.ts`）；H-01 的去重键用例一条没改（没带标记的帧仍是首帧）。协议那条用例写在 schema 改动之后，没能看到它红——旧行为由对旧产物的探针体现。变异核对 40 条：39 条被杀死，1 条等价（去掉 `frameRules` 字段的缺省值——帧判定只在 `apikey` 绑定之后才执行，选项绑定与它紧挨着同步完成，缺省值在真实控制流里走不到；留着它是因为非可选字段得有初值）。其中 2 条第一轮存活，是用例数据不够狠：带 `g` 标志的正则那条要造「业务用过的正则、lastIndex 不为 0」（调用前是 0 时去掉显式归零是等价变异，见 §4.0），服务端「回落到没标记的帧」那条要造「非业务帧与没标记的帧混在一起」的数据。
+  - 体积门禁超限后的归因（2026-12-18）：core 比上一版多 1192 B gzip，其中 `frames.ts` 模块本身 736 B、三条改写规则的告警 84 B，其余是接入点（信封带 `inApp`、选项绑定、上报前调用、导出）与模块顺序变化。逐行看下来发现三处重复实现，提交前收掉了：`frames.ts` 平行写了一份模式数组校验与一份带 `g` 标志保护的匹配函数（见 §4.0）；`compileFrameRules` / `classifyFrames` / `applyFrameRules` 没有外部使用者却导出了。现在 `matchesPattern` 在 `matchPattern.ts`，transportData / options / frames 三处共用；`inAppInclude` / `inAppExclude` 复用 `bindPatternArray`，顺带让 `ignoreErrors` / `allowUrls` / `denyUrls` 在「不是数组」时也告警（此前静默忽略，用例先红后绿）；包的导出只剩 `locateFrame`。增长是功能本身，限值按规则上调（protocol +88 B，其中 76 B 是字段上的一行注释）。
 - [ ] **E-05 会话空闲超时可配**（对行）
   - 位置：`packages/core/src/session.ts`（会话 id 存 sessionStorage、没有过期：会话就是标签页的生命周期）。
   - 修复：`sessionIdleTimeout`（缺省 30 分钟，`0` 关闭）。取 sessionId 时更新活动时刻，超过阈值换新 id；trackerId 不变。
@@ -1027,7 +1033,7 @@ ADR-10 两步走：`packages/wx` 原生微信包打底，`packages/uniapp` 适�
 | 批 3 口径                         | 7    | 7    |
 | 批 4 诊断力                       | 9    | 9    |
 | 服务端与门禁最小集                | 6    | 3    |
-| 批 5 对外能力                     | 11   | 3    |
+| 批 5 对外能力                     | 11   | 4    |
 | 批 6 小程序                       | 10   | 0    |
 
-合计 81 条，完成 60 条。C-26 做于批 3 第 2 组，记在批 1；C-27 / C-28 / C-29 做于批 4 第 1 组、C-30 做于批 4 第 2 组、C-31 做于批 4 第 3 组，都记在批 1；E-03 与 D-09 同组做，E-01 / E-02 是批 5 第 1 组（2026-12-18），都记在批 5。批 4 至此全部完成，批 5 完成 3 / 11。
+合计 81 条，完成 61 条。C-26 做于批 3 第 2 组，记在批 1；C-27 / C-28 / C-29 做于批 4 第 1 组、C-30 做于批 4 第 2 组、C-31 做于批 4 第 3 组，都记在批 1；E-03 与 D-09 同组做，E-01 / E-02 是批 5 第 1 组（2026-12-18）、E-04 是批 5 第 2 组（2026-12-18），都记在批 5。批 4 至此全部完成，批 5 完成 4 / 11。

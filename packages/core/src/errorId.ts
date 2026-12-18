@@ -1,15 +1,16 @@
 import { getAppId, isWxMiniEnv, variableTypeDetection } from '@simple-monitor/utils'
 import { ErrorTypes, EventTypes, ReportDataType } from '@simple-monitor/types'
+import { locateFrame } from './frames'
 
 /**
  * generate error unique Id
  *
  * 指纹取舍（docs/SPEC.md 指纹规格）：SDK 侧的键决定「流量去重防刷屏」的粒度——
- *  - JS 类错误（含框架错误）：type + name + message + 顶层帧位置。同一句报错在不同代码点抛出
- *    是不同的错误，各占各的去重预算；没有堆栈时（跨域脚本的 Script error.）退回 message 级。
+ *  - JS 类错误（含框架错误）：type + name + message + 定位帧位置（第一个业务帧，E-04）。同一句报错
+ *    在不同代码点抛出是不同的错误，各占各的去重预算；没有堆栈时（跨域脚本的 Script error.）退回 message 级。
  *  - 手动日志：tag + type + name + 归一后的 message。数字段换成占位符，同一个日志点刷出来的
  *    动态消息共用预算，文案不同的日志点各算各的。
- * 分析精度由服务端 fingerprint（含首帧位置）负责。两层分工。
+ * 分析精度由服务端 fingerprint（含定位帧位置，同一口径）负责。两层分工。
  *
  * @param data 错误上报数据
  * @param apikey 项目标识（隔离不同项目的去重计数）
@@ -62,11 +63,12 @@ export function createErrorId(
 }
 
 /**
- * 顶层帧的位置：规范化后的 url + 行 + 列（与服务端指纹取首帧位置同口径）。
+ * 定位帧的位置：规范化后的 url + 行 + 列（与服务端指纹同一口径，E-04）。
+ * 定位帧是第一个业务帧——帧还没判定 inApp 时（直接调用本函数的旧路径）就是首帧。
  * 没有可用堆栈时为空串——键退回 message 级。
  */
 function topLevelFrame(data: ReportDataType): string {
-  const frame: unknown = Array.isArray(data.stack) ? data.stack[0] : undefined
+  const frame: unknown = locateFrame(data.stack)
   if (!frame || typeof frame !== 'object') return ''
   const { url, line, column } = frame as { url?: unknown; line?: unknown; column?: unknown }
   if (typeof url !== 'string' || url === '') return ''

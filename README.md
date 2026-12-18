@@ -150,6 +150,7 @@ HTTP / 点击 / 路由 / console 自动入栈，随错误一起上报，便于�
 | `disabled` | `boolean` | `false` | 完全关闭上报（采集器仍装载） |
 | `transportOptions` | `{ headers?, withCredentials? }` | — | 自定义请求头（对象，或每次发送前求值的函数）与跨域凭证；beacon 带不了请求头，配了之后离场发送改走 keepalive 请求 |
 | `runtime` | `RuntimeAdapter` | 浏览器实现 | 替换 SDK 对宿主环境的依赖（发请求 / 离场发送 / 离线存储 / 生命周期信号），小程序、Web Worker 这类没有 `window` 全套全局的环境用；见 [core README](./packages/core/README.md) |
+| `rewriteFrames` / `inAppInclude` / `inAppExclude` | — | 缺省表 | 堆栈每一帧带 `inApp`（是不是业务代码），SDK 去重与服务端分组都按第一个业务帧定位；`rewriteFrames` 改写帧地址以对上 SourceMap；见 [core README](./packages/core/README.md) |
 
 完整类型见 `@simple-monitor/types` 的 `InitOptions`。高级 hook（`beforeDataReport`/`configReportXhr`/`backTrackerId` 等）见各子包 README。
 

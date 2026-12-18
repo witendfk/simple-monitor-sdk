@@ -3,8 +3,8 @@
   "limits": {
     "browser": 9936,
     "browser/precollect": 576,
-    "core": 33872,
-    "protocol": 4864,
+    "core": 35088,
+    "protocol": 4960,
     "react": 944,
     "shared": 224,
     "types": 2080,

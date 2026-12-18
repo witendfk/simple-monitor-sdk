@@ -71,6 +71,23 @@ init({
 })
 ```
 
+## 堆栈帧的业务代码标记
+
+上报的每个堆栈帧带 `inApp`（是不是业务代码）。SDK 的去重键与服务端的分组指纹按同一个定位帧算——**第一个业务帧**，所以库里抛出的错误（请求库、框架内部）按调用它的业务位置去重和归组，而不是按库里创建错误的位置。不配置时用缺省表：`node_modules/`、浏览器扩展、SDK 自身的包名不算业务代码，其余都算。
+
+```ts
+init({
+  dsn: 'https://up.example.com/report',
+  apikey: 'your-apikey',
+  inAppInclude: ['@acme/ui'], // 自家的包放在 node_modules 里：算业务代码
+  inAppExclude: ['/vendor/'], // 自家域名下的第三方脚本：不算
+  // 让上报的帧地址与上传 SourceMap 时登记的地址对上（服务端按精确或后缀匹配）
+  rewriteFrames: [{ match: /^https:\/\/cdn\.example\.com\/assets\/(.*)$/, replace: 'webpack://app/$1' }],
+})
+```
+
+判定顺序、规则校验与定位帧的回落见 [core README「帧的业务代码标记与改写」](../core/README.md)。
+
 ## 框架适配（子路径）
 
 主入口零框架依赖，按需从子路径引入：

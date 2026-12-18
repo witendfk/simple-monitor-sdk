@@ -1,8 +1,8 @@
 import { InitOptions, type TransportOptions } from '@simple-monitor/types'
 import { generateUUID, logger, toStringValidateOption, validateOption } from '@simple-monitor/utils'
-// transportData 对本模块只有类型导入，这里不构成运行时循环依赖
-import { matchesPattern } from './transportData'
+import { matchesPattern } from './matchPattern'
 import { validateTransportOptions } from './transportHeaders'
+import { compileFrameRules, type FrameRules } from './frames'
 
 /**
  * 客户端配置中心（M1 类化，ADR-1）
@@ -46,14 +46,22 @@ export class Options {
   onRouteChange?: InitOptions['onRouteChange']
   /** 上报请求的请求选项（E-02）：自定义请求头（静态或每次发送前求值）与 withCredentials；绑定时校验、清洗 */
   transportOptions: TransportOptions | undefined
+  /** 帧的业务代码标记与改写规则（E-04）：绑定时校验；没配置时是共享的空规则，只有缺省表生效 */
+  frameRules: FrameRules = compileFrameRules()
 
-  /** 数组配置的绑定校验：元素必须是 string 或 RegExp，否则整体忽略 */
+  /**
+   * 模式数组配置的绑定校验（ignoreErrors / allowUrls / denyUrls / inAppInclude / inAppExclude）：
+   * 传了就必须是 (string | RegExp)[]，否则整个数组忽略并告警——直接传一个字符串是最常见的写错
+   */
   private bindPatternArray(
     value: (string | RegExp)[] | undefined,
     key: string
   ): (string | RegExp)[] | undefined {
-    if (!Array.isArray(value)) return undefined
-    if (!value.every((v) => typeof v === 'string' || v instanceof RegExp)) {
+    if (value === undefined) return undefined
+    if (
+      !Array.isArray(value) ||
+      !value.every((v) => typeof v === 'string' || v instanceof RegExp)
+    ) {
       logger.warn(`options.${key} 必须为 (string | RegExp)[]，已忽略`)
       return undefined
     }
@@ -78,6 +86,9 @@ export class Options {
       apiSampleRate,
       disabled,
       onRouteChange,
+      inAppInclude,
+      inAppExclude,
+      rewriteFrames,
     } = options
     if (validateOption(enableTraceId, 'enableTraceId', 'boolean')) {
       this.enableTraceId = !!enableTraceId
@@ -134,6 +145,11 @@ export class Options {
       '[object RegExp]'
     ) && (this.includeHttpUrlTraceIdRegExp = includeHttpUrlTraceIdRegExp)
     this.transportOptions = validateTransportOptions(options.transportOptions)
+    this.frameRules = compileFrameRules(
+      this.bindPatternArray(inAppInclude, 'inAppInclude'),
+      this.bindPatternArray(inAppExclude, 'inAppExclude'),
+      rewriteFrames
+    )
   }
 
   /**

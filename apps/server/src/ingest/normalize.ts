@@ -8,8 +8,8 @@
  *  3. 二次截断兜底（SDK 版本旧/未截断场景：message 1KB / 堆栈 32KB / 面包屑 512B×50）；
  *  4. 二次脱敏兜底（SPEC §3.4 独立防线）：不信任 SDK 出口——旧版本/被绕过的敏感值
  *     在落库前统一遮蔽，Memory 与 ClickHouse 两种存储同吃本函数输出，一处兜底双端生效；
- *  5. 服务端 fingerprint：type + message + 堆栈首帧位置——分析精度高于
- *     SDK 的 message 级 errorId（流量侧粗、分析侧细，两层分工）。
+ *  5. 服务端 fingerprint：type + message + 定位帧位置（第一个业务帧 inApp，E-04；旧版 SDK 的信封
+ *     没有标记时是首帧）——分析精度高于 SDK 的 message 级 errorId（流量侧粗、分析侧细，两层分工）。
  *     注意脱敏先于指纹：分组基于脱敏后文本，同一错误跨 SDK 版本分组稳定。
  *  6. 协议加性字段原样保留（H-02 / H-03 / H-06 / D-09 / E-03）：error 的 mechanism / handled /
  *     extra / tags 落到事件上，自定义分组键改写 fingerprint 并留下原值；信封级的 sampleRates /
@@ -141,13 +141,27 @@ export function fingerprintHash(input: string): string {
 }
 
 /**
- * 服务端错误指纹：type + message + 堆栈首帧位置。
+ * 定位帧：第一个业务帧（inApp: true，E-04）；没有 true 的帧时取第一个没带标记的帧（旧版 SDK 的信封）；
+ * 也没有时取首帧（整条堆栈都不是业务代码，分组仍要有稳定的落点）。
+ * 与 SDK 去重键的取法同一口径（core 的 locateFrame）——接收端不能依赖 SDK 守规矩，这里独立实现。
+ */
+export function locateFrame(frames: StackFrame[] | undefined): StackFrame | undefined {
+  if (!frames || frames.length === 0) return undefined
+  return (
+    frames.find((frame) => frame.inApp === true) ??
+    frames.find((frame) => frame.inApp === undefined) ??
+    frames[0]
+  )
+}
+
+/**
+ * 服务端错误指纹：type + message + 定位帧位置（第一个业务帧）。
  * 无堆栈时退化为 type + message（与 SDK 粒度对齐）。
- * 带自定义分组键（D-09）时分组由业务定义：hash('custom|' + fingerprint)，不再看 type / message / 首帧。
+ * 带自定义分组键（D-09）时分组由业务定义：hash('custom|' + fingerprint)，不再看 type / message / 定位帧。
  */
 export function computeFingerprint(error: ErrorEvent['error']): string {
   if (error.fingerprint) return fingerprintHash(`custom|${error.fingerprint}`)
-  const first = error.stackFrames?.[0]
+  const first = locateFrame(error.stackFrames)
   const location = first?.url ? `${first.url}:${first.line ?? '?'}:${first.column ?? '?'}` : ''
   return fingerprintHash(`${error.type}|${error.message}|${location}`)
 }

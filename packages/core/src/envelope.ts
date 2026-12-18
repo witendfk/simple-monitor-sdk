@@ -54,7 +54,7 @@ export interface EnvelopeContext {
   extra?: Record<string, Record<string, unknown>>
 }
 
-/** ReportDataType.stack 的帧形状（url/func/line/column，多余字段由 schema 剥离） */
+/** ReportDataType.stack 的帧形状（url/func/line/column/inApp，多余字段由 schema 剥离） */
 function toStackFrames(stack: unknown): StackFrame[] | undefined {
   if (!Array.isArray(stack) || stack.length === 0) return undefined
   return stack.slice(0, 50).map((f: any) => ({
@@ -63,6 +63,8 @@ function toStackFrames(stack: unknown): StackFrame[] | undefined {
     func: typeof f?.func === 'string' ? f.func : null,
     line: typeof f?.line === 'number' ? f.line : null,
     column: typeof f?.column === 'number' ? f.column : null,
+    // 业务代码标记（E-04）：上报前已判定的带布尔；没经过判定的数据（钩子换掉的）不带这个键
+    ...(typeof f?.inApp === 'boolean' ? { inApp: f.inApp } : {}),
   }))
 }
 

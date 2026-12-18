@@ -61,7 +61,7 @@
 | `addBreadcrumb({ message, category?, level?, data? })` | 手动面包屑：进用户行为栈，随下一个错误事件的 `breadcrumbs` 上报。`type` 固定为 `Customer`，`category` 缺省 `manual`，`level` 缺省 `info`；`data` 是调用时刻的快照并过出口脱敏；`beforePushBreadcrumb` 钩子与环形上限同样生效                                                                                                           | ✅（2026-12-17）                  |
 | `setUser` / `setTag`                                   | 全局属性附加：随两类信封的 `context.user` / `context.tags` 上报。标签值经出口脱敏（C-30，与 track 事件上的同一份标签快照一致）；用户身份是业务主动声明的，不脱敏。值截断 128 字符                                                                                                                                                      | ✅（2026-12-17 补标签脱敏）       |
 | `setContext(name, obj)` / `clearContext()`             | 命名的附加上下文：随两类信封的 `context.extra[name]` 上报。`obj` 是调用时刻的 JSON 快照，上限见 §3.3；`setContext(name, null)` 删掉一个，`clearContext()` 清掉全部（不动 `user` 与 `tags`——登出时配合 `setUser(null)`）；值经出口脱敏                                                                                                  | ✅（2026-12-17）                  |
-| `ignoreErrors` / `allowUrls` / `denyUrls`              | 标准错误过滤，与默认噪声忽略表合并生效；`disableDefaultIgnores` 关闭默认表                                                                                                                                                                                                                                                             | ✅                                |
+| `ignoreErrors` / `allowUrls` / `denyUrls`              | 标准错误过滤，与默认噪声忽略表合并生效；`disableDefaultIgnores` 关闭默认表。这三个选项与 `inAppInclude` / `inAppExclude` 走同一个绑定校验（2026-12-18 起不是数组也告警）：必须是字符串或正则组成的数组，不是数组（比如直接传了字符串）或元素不合规时整个数组忽略并告警                                                                 | ✅                                |
 | 默认噪声忽略表                                         | 不配置也生效：`ResizeObserver loop limit exceeded` 与 `ResizeObserver loop completed with undelivered notifications` 两类消息；顶层帧来自浏览器扩展（`*-extension://`、`webkit-masked-url://`）的错误。只作用于自动采集，手动上报不受控；被它拦下的计入丢弃账本 `filter`。`Script error.` 不在其中——那是真实的跨域脚本错误，只是信息少 | ✅                                |
 | consent mode                                           | 未同意只采集错误不采集行为                                                                                                                                                                                                                                                                                                             | 🚧                                |
 
@@ -129,7 +129,7 @@ zod schema 为单一事实来源，TS 类型由 zod 推导；SDK 发送端（生
 // | { behaviorType: 'track', name, props?, from: 'api' | 'declarative' }
 // | { behaviorType: 'click', selector?, tagName, text?, href? }   // 全埋点点击（D-05），加性；发送端在行为通道内单独成组（§3.5）
 
-// ErrorPayload: type / message / name? / level? / stackFrames?[{url,func,line,column}] /
+// ErrorPayload: type / message / name? / level? / stackFrames?[{url,func,line,column,inApp?}] /
 //   errorId?(SDK 流量去重) / componentName? / resourceKind? / mechanism? / handled? /
 //   causes?[{ message, name?, stackFrames? }]（错误链，由外到内） /
 //   extra?{ 业务结构化数据 } / tags?{ 事件级标签 } / fingerprint?（自定义分组键） /
@@ -150,6 +150,8 @@ zod schema 为单一事实来源，TS 类型由 zod 推导；SDK 发送端（生
 `mechanism` 同样是开放 string。✅（2026-12-16）
 
 `error.causes` 是错误链：捕获到的错误带 `cause` 时，沿 `cause` 链最多取 5 层（`LIMITS.maxErrorCauses`），由外到内排列，每项 `{ message, name?, stackFrames? }`。一条事件承载整条链，不拆成多条事件——拆了同一个失败会被数成多个错误，去重预算也要按层重复扣。`cause` 不是 Error 时同样收一项，只有 `message`（字符串化）。链上有环、或读取 `cause` 时抛错，取到那一层为止。✅（2026-12-17）
+
+`stackFrames[].inApp` 标这一帧是不是业务代码（E-04），错误链每一层的帧同样带。SDK 在上报前对每个帧判定，先改写再判定：`rewriteFrames` 的规则按顺序试，第一条命中的改写帧 URL（`match` 是子串或正则，`replace` 支持 `$1` 捕获组）；然后 URL 命中 `inAppExclude` 为 `false`，否则命中 `inAppInclude` 为 `true`，都没命中用缺省表——`node_modules/`、浏览器扩展协议（与默认噪声忽略表同一组）、SDK 自身的包名 `@simple-monitor/` 为 `false`，其余为 `true`。没有 URL 的帧为 `false`。自定义的 include / exclude 优先于缺省表，exclude 又优先于 include。规则在 `init` 时校验：`inAppInclude` / `inAppExclude` 必须是 `(string | RegExp)[]`——不是数组（比如直接传了字符串）或元素不合规，整个数组忽略并告警，与 `ignoreErrors` / `allowUrls` / `denyUrls` 走同一个校验；空字符串的规则不匹配任何地址。`rewriteFrames` 的元素必须是有字符串 `replace`、`match` 是非空字符串或正则的对象，不合的条目丢弃；都有告警。不配置时只有缺省表生效。被 `beforeDataReport` 钩子换掉的数据没经过判定时，帧上不带 `inApp`。✅（2026-12-18）
 
 `error.extra` / `error.tags` / `error.fingerprint` 是手动上报的事件级上下文（`captureException` / `captureMessage` / `log` 的入参，§2.3）：
 
@@ -188,13 +190,14 @@ zod schema 为单一事实来源，TS 类型由 zod 推导；SDK 发送端（生
 
 ### 3.4 三份规格
 
-1. **指纹分工**：SDK errorId 是流量去重的键（`maxDuplicateCount` 兜底，默认每个键 2 次）。JS 类错误（含框架错误）的键 = type + name + message + 顶层帧位置（url 归一后的 `path:line:column`，数字路径段视为同一位置；没有堆栈时退回 message 级）——同一句报错在不同代码点抛出各占各的预算；手动日志的键 = tag + type + name + 归一后的 message（数字段换成占位符，同一个日志点的动态消息共用预算）。服务端 fingerprint = (type + message + 堆栈首帧 url:line:col) hash，用于分析分组。手动上报带自定义 `fingerprint` 时，服务端改取 `hash('custom|' + fingerprint)`——分组键由业务定义，SDK 的流量去重键不受影响。✅（SDK 侧键的口径，2026-12-16；自定义分组键，2026-12-17）
+1. **指纹分工**：SDK errorId 是流量去重的键（`maxDuplicateCount` 兜底，默认每个键 2 次）。JS 类错误（含框架错误）的键 = type + name + message + 定位帧位置（url 归一后的 `path:line:column`，数字路径段视为同一位置；没有堆栈时退回 message 级）——同一句报错在不同代码点抛出各占各的预算；手动日志的键 = tag + type + name + 归一后的 message（数字段换成占位符，同一个日志点的动态消息共用预算）。服务端 fingerprint = (type + message + 定位帧 url:line:col) hash，用于分析分组。**定位帧两层同一口径**（E-04）：取第一个 `inApp: true` 的帧；没有 `true` 的帧时取第一个没带标记的帧（旧版 SDK 的信封）；也没有时取首帧（整条堆栈都不是业务代码）。库里抛出的错误因此按调用它的业务位置归组，而不是按库里创建错误的位置。带 `inApp` 的信封第一次出现时，这类错误会从原来的分群里分出来、各成一个新的分群，是一次性的；带自定义 `fingerprint` 的不受影响。手动上报带自定义 `fingerprint` 时，服务端改取 `hash('custom|' + fingerprint)`——分组键由业务定义，SDK 的流量去重键不受影响。✅（SDK 侧键的口径，2026-12-16；自定义分组键，2026-12-17；定位帧取第一个业务帧，2026-12-18）
 2. **采样**：错误 100% 不采样；perf 按 `sampleRate` 逐事件过滤；行为按 `trackSampleRate`、成功请求按 `apiSampleRate`（默认 0.1）**按会话**决定——对 sessionId 做哈希得到桶位，同一会话整段采或整段不采（页面刷新、SDK 重新 init 都不变），track 与 api 各自分桶。生效的三个采样率随每个信封的 `context.sampleRates` 上报（§3.1），采样未命中的事件计入 `context.dropped`。✅（会话级，2026-12-16）
 3. **隐私目标**：默认脱敏（手机号/身份证/卡号/凭证/JWT → `[phone]` 等分类替换）+ 全字段截断；错误/性能与行为/API 信封均在出口兜底，服务端独立二次脱敏；`enablePrivacyMask` 默认开。出口兜底（`maskDeep`：标识键保留、凭证键下字符串/数值/数组整值遮蔽、时间戳区间的数值保留、先 mask 后截断、幂等）与 ingest 二次脱敏已落地（2026-10-10，PV/成功 API URL 剥 query）；声明式属性出口脱敏 + 采集端 LIMITS（键数/序列化体积）均已对齐。2026-12-15 口径修正：凭证键按「键名以凭证片段结尾」匹配（`apikey`、`access_token`、`session`、`cookie`、驼峰复合键均命中），文本侧支持 JSON 引号形态（`"password":"x"`），`@ : = % ! ,` 不再截断凭证值，Date/Map/Set/Error 出口降级为可读形态（[SDK-BEST-PRACTICE](./tasks/SDK-BEST-PRACTICE.md) C-01/02/03/12）。同日 PV url 的出口策略改为保留 hash 路由（`/app#/list` 是 SPA 的页面身份），剥掉路径 query 与路由自己的 query，页内锚点不保留；服务端 ingest 同一策略（C-18）。2026-12-17 补齐信封 `context` 的出口脱敏：`tags` 与 `extra` 过 `maskDeep`（C-30）；`user` 作为业务主动声明的身份不脱敏，是明确记录的例外。
 
 ### 3.5 版本演进纪律
 
 - `PROTOCOL_VERSION` 当前为 1；**加性演进**（只增字段/kind，不破坏既有结构），v1.1 行为域扩展未升版本。
+- **`stackFrames[].inApp`（E-04，2026-12-18）**：帧上的可选布尔，没有新增 kind、没有新增必填字段。用改动前的 schema 实测：外层帧与错误链的帧都带 `inApp` 的信封整包通过，字段被剥掉；旧端按首帧位置算指纹，行为与此前一致。不升协议版本。
 - **旧服务端兼容**：behavior/api 事件固定走独立信封组（不经 dsn 回落与 error 信封合并）；旧端拒绝该组时直接丢弃，不会连带错误/性能主通道。行为组内再分一层：v1.1 就有的四类（`page_view` / `page_dwell` / `expose` / `track`）与 api 事件同组，后加的 `behaviorType` 各自成组——`behavior` 是按 `behaviorType` 的判别联合，旧服务端遇到不认识的值同样整包拒收（2026-12-17 用改动前的 schema 实测：`click` 与 PV 同包时两者一起被拒，`invalid_union_discriminator`；只有 v1.1 四类的对照包通过）。分开后旧端只丢点击信封，计入 `context.dropped` 的 `behavior × rejected`。当前发送端没有按 4xx 内容剔除 kind 后重试的逻辑。
 - **服务端存储不随新 `behaviorType` 加列**：`behavior_events` 是 `CREATE TABLE IF NOT EXISTS` 的定列表、没有迁移机制，加列会让存量卷在写入时报未知列、整批行为事件卡在重试队列。click 的专属字段（`text` / `tagName` / `href`）由 CH 存储打包进已有的 `props` 列、读出时还原到顶层，与 Memory 形态输出同构；`selector` 落既有的同名列。
 - 当前 CH `kind` 列是 `LowCardinality(String)`，新增 kind 无需改枚举；将来若改为 Enum，迁移须先扩展允许值。

@@ -43,6 +43,20 @@ export interface InitOptions
   /** 标准错误过滤：任一堆栈帧 URL 命中即丢弃（优先级高于 allowUrls，S1） */
   denyUrls?: (string | RegExp)[]
   /**
+   * 帧的业务代码标记（E-04）：堆栈每一帧上报时带 `inApp`（是不是业务代码），SDK 去重键与服务端分组指纹
+   * 都按「第一个业务帧」定位——库里抛出的错误归到调用它的业务代码上。规则是子串或正则，按改写后的帧 URL 匹配；
+   * 没命中这两个的用缺省表（`node_modules/`、浏览器扩展、SDK 自身的包名 `@simple-monitor/` 不是业务代码，其余是）
+   *  - inAppInclude: 命中的算业务代码（比如放在 node_modules 里的自家包），优先于缺省表
+   *  - inAppExclude: 命中的不算业务代码（比如自家域名下的第三方脚本），优先于 inAppInclude
+   */
+  inAppInclude?: (string | RegExp)[]
+  inAppExclude?: (string | RegExp)[]
+  /**
+   * 帧地址改写（E-04）：按顺序试，第一条 `match` 命中的规则改写帧 URL（`replace` 支持 `$1` 捕获组），
+   * 之后才判定 inApp 并上报。用来让上报的帧地址与上传 SourceMap 时登记的地址对上（服务端按精确或后缀匹配）
+   */
+  rewriteFrames?: Array<{ match: string | RegExp; replace: string }>
+  /**
    * 关闭默认噪声忽略表（默认 false，即默认表生效）。默认表拦下 ResizeObserver loop 两类消息与
    * 顶层帧来自浏览器扩展的自动采集错误，与 ignoreErrors 合并生效；被拦下的计入丢弃账本（D-08）
    */

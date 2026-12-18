@@ -111,7 +111,7 @@ SDK 对宿主环境的全部依赖收在一个适配后面，`init({ runtime })`
 
 ### 错误去重（`errorId`）
 
-- `createErrorId(data, apikey)` — 基于去重键生成 errorId（用于去重，受 `maxDuplicateCount` 控制）。键的口径：JS 类错误（含框架错误、`captureException`）= type + name + message + 顶层帧位置（url 归一后的 `path:line:column`；没有堆栈时退回 message 级）；手动日志（`log` / `captureMessage`）= tag + type + name + 归一后的 message（数字段换成占位符，同一个日志点的动态消息共用预算）。
+- `createErrorId(data, apikey)` — 基于去重键生成 errorId（用于去重，受 `maxDuplicateCount` 控制）。键的口径：JS 类错误（含框架错误、`captureException`）= type + name + message + 定位帧位置（第一个业务帧，见下面「帧的业务代码标记与改写」；url 归一后的 `path:line:column`；没有堆栈时退回 message 级）；手动日志（`log` / `captureMessage`）= tag + type + name + 归一后的 message（数字段换成占位符，同一个日志点的动态消息共用预算）。
 - `clearDedup()` — 清空去重状态（内存计数 + sessionStorage；仅测试与重置场景使用）。
 - `getRealPath(url)` — 规范化 URL（去 hash / 去查询），用于指纹稳定。
 - `hashCode(str)` — 字符串哈希。
@@ -135,6 +135,34 @@ SDK 对宿主环境的全部依赖收在一个适配后面，`init({ runtime })`
 `Script error.` 不收：那是真实的跨域脚本错误，只是信息少。
 
 只作用于自动采集——手动上报是业务自己的决定，照旧不受影响。被拦下的计入丢弃账本（`error × filter`）。`disableDefaultIgnores: true` 关闭整张表；用户配置的 `ignoreErrors` 与它合并生效，不是替换。`isDefaultIgnored(message, topFrameUrl)` 是这张表的判定函数，从本包导出。
+
+### 帧的业务代码标记与改写
+
+上报的每个堆栈帧带 `inApp`（是不是业务代码），错误链每一层的帧同样带。SDK 的去重键与服务端的分组指纹按同一个定位帧算：**第一个 `inApp: true` 的帧**。库里抛出的错误（请求库、框架内部 `new Error()`）因此按调用它的业务位置去重、归组，而不是按库里创建错误的位置——修复前这类错误的首帧都在同一个库位置上，同一句报错共用一份去重预算，后面的错误到不了服务端。
+
+判定在 `init` 之后、去重之前进行，顺序是：
+
+1. `rewriteFrames`：按顺序试，第一条 `match` 命中的规则改写帧 URL（`match` 是子串或正则，`replace` 支持 `$1` 捕获组）。
+2. URL 命中 `inAppExclude` → `false`。
+3. 否则命中 `inAppInclude` → `true`。
+4. 都没命中用缺省表：`node_modules/`、浏览器扩展协议（与默认噪声忽略表同一组）、SDK 自身的包名 `@simple-monitor/` → `false`，其余 → `true`。
+
+没有 URL 的帧是 `false`。已经带 `inApp` 的帧不再判定，同一条数据重复经过上报时改写不会叠加。被 `beforeDataReport` 钩子换成新数据的错误没经过判定，帧上不带 `inApp`——服务端对这种信封按首帧算指纹。
+
+```ts
+init({
+  dsn,
+  apikey,
+  // 自家的包放在 node_modules 里：算业务代码
+  inAppInclude: ['@acme/ui'],
+  // 自家域名下的第三方脚本：不算
+  inAppExclude: ['/vendor/'],
+  // 让上报的帧地址与上传 SourceMap 时登记的地址对上（服务端按精确或后缀匹配）
+  rewriteFrames: [{ match: /^https:\/\/cdn\.example\.com\/assets\/(.*)$/, replace: 'webpack://app/$1' }],
+})
+```
+
+定位帧的回落：没有 `inApp: true` 的帧时，取第一个没带标记的帧（旧版 SDK 的信封）；也没有时取首帧（整条堆栈都不是业务代码）。规则在 `init` 时校验：`inAppInclude` / `inAppExclude` 必须是字符串或正则组成的数组，不是数组（比如直接传了字符串）或元素不合规时整个忽略——与 `ignoreErrors` / `allowUrls` / `denyUrls` 是同一个校验，都有告警；空字符串的规则不匹配任何地址。`rewriteFrames` 的条目必须有非空字符串或正则的 `match` 与字符串的 `replace`，不合的丢弃，同样告警。`locateFrame` 从本包导出（服务端的指纹函数是它的同口径副本，用例拿它对表）；规则的校验与判定是内部实现，不导出。规格见 [SPEC §3.2 / §3.4](../../docs/SPEC.md)。
 
 ### 错误链
 
